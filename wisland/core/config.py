@@ -46,6 +46,7 @@ DEFAULTS: dict = {
     },
     "settings": {
         "remember_pos": False,      # 记忆上次位置：关闭时每次贴屏幕右下角弹出
+        "win_pos": None,            # 设置浮窗记住的位置 [x, y]；None = 未记录
     },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",

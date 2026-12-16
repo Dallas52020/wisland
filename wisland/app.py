@@ -538,10 +538,10 @@ def main():
         "get_autostart": autostart_enabled,
         "get_center": lambda: bool(cfg.get("island.center_locked", False)),
         "center": lambda on: island.set_center_locked(on),
-        "get_center": lambda: bool(cfg.get("island.center_locked", False)),
-        "center": lambda on: island.set_center_locked(on),
         "get_remember_pos": lambda: bool(cfg.get("settings.remember_pos", False)),
         "remember_pos": lambda on: cfg.set("settings.remember_pos", bool(on)),
+        "get_win_pos": lambda: cfg.get("settings.win_pos"),
+        "win_pos": lambda v: cfg.set("settings.win_pos", list(v) if v is not None else None),
         "get_always_on_top": lambda: bool(island.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint),
         "always_on_top": lambda on: (cfg.set("island.always_on_top", on), island.set_always_on_top(on)),
         "autostart": set_autostart,
@@ -570,7 +570,7 @@ def main():
 
     tray = QtWidgets.QSystemTrayIcon(app_icon, app)
     tray.setToolTip("灵动小鲸 灵动岛")
-    tmenu = QtWidgets.QMenu()
+    tmenu = QtWidgets.QMenu(island)
     def foreground_island():
         island.set_fullscreen_hidden(False)
         island.showNormal()

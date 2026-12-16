@@ -213,6 +213,7 @@ class StocksPage(Page):
         _cl = [self.cards[k] for k, _ in MARKETS]
         self.cards_row = hbox(_cl[0], self._grid_step(), _cl[1], self._grid_step(), _cl[2], None, spacing=0)
         self.seg.hide()
+        self.seg.setParent(self)  # STRAY_TOPLEVEL: 已被三张市场卡片取代，挂回页面避免成为无主顶层窗口
         self.setLayout(vbox(self.cards_row,
                             hbox(None, self.add_edit, self.status, self.add_btn, spacing=6),
                             self.detail, self.err, (sc, 1), spacing=8))
@@ -718,6 +719,7 @@ class WeatherCard(Hoverable):
 
 class WeatherPage(Page):
     key, glyph, title, height = "weather", G.CLOUD, "天气", 190
+    auto_fit = True  # CARD_FIT
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -763,6 +765,8 @@ class WeatherPage(Page):
         left = vbox(hbox(self.icon, self.temp, None, spacing=6), self.desc, self.city, None, spacing=2)
         self.body = QtWidgets.QWidget()
         self.body.setLayout(vbox(hbox((left, 1), self.daily, spacing=16), self.facts, self.hourly, spacing=6))
+        self.body.setParent(self)  # STRAY_TOPLEVEL: 旧详情布局已废弃，挂回页面并隐藏，避免成为无主顶层窗口
+        self.body.hide()
         self.err = Label("", 13, level=2, align=Qt.AlignmentFlag.AlignCenter, wrap=True)
         self.err.hide()
         # WEATHER_CARDS_3x7: 三张 7×7 卡片取代原详情布局（旧 body 不再入布局）

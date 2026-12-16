@@ -53,6 +53,7 @@ class RecordGlyphButton(Hoverable):
 
 class RecordPage(Page):
     key, glyph, title, height = "record", G.MONITOR, "录屏", 230
+    auto_fit = True  # CARD_FIT
 
     def __init__(self, ctx):
         super().__init__(ctx)

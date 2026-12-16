@@ -192,6 +192,9 @@ class MediaCard(Card):
         self.title.hide()
         self.artist.hide()
         self.app.hide()
+        # STRAY_TOPLEVEL: 隐藏的预留控件挂回卡片，避免成为无主顶层窗口
+        for _w in (self.title, self.artist, self.app, self.open_btn):
+            _w.setParent(self)
         ctrls = hbox(None, self.prev, self.play, self.next, None, spacing=8)   # 播放键正对封面
         self.setLayout(vbox(self.cover, self.prog, ctrls, None, spacing=0, margins=(10, 6, 10, 6)))
         self._tick = QtCore.QTimer(self, interval=500, timeout=self.prog.update)
@@ -613,6 +616,8 @@ class HomePage(Page):
         if chat is not None:
             chat.reply.connect(self._ask_on_reply)
             chat.failed.connect(self._ask_on_fail)
+        # CHAT_HISTORY_INLINE: 历史持久化后，重新输入时先展示上次问答，方便接着聊
+        self.ask_edit.textChanged.connect(self._ask_show_last)
 
     def _place_panel(self):
         p = getattr(self, "ask_panel", None)
@@ -674,6 +679,18 @@ class HomePage(Page):
 
     def _ask_on_fail(self, msg: str):
         self._ask_show("没答上来：" + (msg or "未知原因"), getattr(self, "_last_q", ""))
+
+    def _ask_show_last(self, _text=None):
+        p = getattr(self, "ask_panel", None)
+        if p is None or p.isVisible():
+            return
+        chat = getattr(self.ctx, "chat", None)
+        hist = list(getattr(chat, "_history", []) or [])
+        for i in range(len(hist) - 1, -1, -1):
+            if (hist[i].get("role") == "user" and i + 1 < len(hist)
+                    and hist[i + 1].get("role") == "assistant"):
+                self._ask_show(hist[i + 1]["content"], hist[i]["content"])
+                return
 
     def build_launcher(self):
         while self.launch_row.count():
@@ -792,7 +809,7 @@ class HistoryList(QtWidgets.QWidget, Themed):
 
 
 class MessagesPage(Page):
-    key, glyph, title, height = "msg", G.MESSAGE, "消息", 270
+    key, glyph, title, height = "msg", G.MESSAGE, "消息", 200
 
     def __init__(self, ctx):
         super().__init__(ctx)

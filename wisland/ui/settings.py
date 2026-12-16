@@ -444,6 +444,21 @@ class SettingsPanel(QtWidgets.QWidget):
     def _on_remember_pos(self, on: bool):
         try:
             self.cb["remember_pos"](bool(on))
+            if on:
+                self._save_pos()
+            else:
+                self.cb["win_pos"](None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_pos(self):
+        """开启「记忆上次位置」时，把当前位置写入配置（重启后恢复）。"""
+        try:
+            if not bool(self.cb.get("get_remember_pos", lambda: False)()):
+                return
+            if not self._moved:
+                return
+            self.cb["win_pos"]([self.x(), self.y()])
         except Exception:  # noqa: BLE001
             pass
 
@@ -677,6 +692,7 @@ class SettingsPanel(QtWidgets.QWidget):
     def fade_out(self):
         if not self.isVisible():
             return
+        self._save_pos()
         self._fade(self.windowOpacity(), 0.0, 150, self.hide)
 
     def toggle(self, anchor=None):
@@ -693,11 +709,25 @@ class SettingsPanel(QtWidgets.QWidget):
             self.raise_()
             return
         remember = False
+        saved = None
         try:
             remember = bool(self.cb["get_remember_pos"]())
         except Exception:  # noqa: BLE001
             remember = False
-        if (not remember) or (not self._moved):
+        try:
+            saved = self.cb.get("get_win_pos", lambda: None)()
+        except Exception:  # noqa: BLE001
+            saved = None
+        if remember and saved:
+            # WIN_POS_RESTORE: 恢复到上次记住的位置（跨重启），越界时夹回屏幕内
+            scr = (QtGui.QGuiApplication.screenAt(QtCore.QPoint(int(saved[0]) + self.width() // 2,
+                                                                int(saved[1]) + self.height() // 2))
+                   or QtGui.QGuiApplication.primaryScreen())
+            avail = scr.availableGeometry()
+            x = min(max(int(saved[0]), avail.x()), avail.x() + avail.width() - self.width())
+            y = min(max(int(saved[1]), avail.y()), avail.y() + avail.height() - self.height())
+            self.move(x, y)
+        elif (not remember) or (not self._moved):
             scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()
             avail = scr.availableGeometry()
             margin = 20  # 到屏幕边缘留 1 格（dev.grid_step）

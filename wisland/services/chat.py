@@ -14,9 +14,12 @@ import urllib.request
 
 from PySide6 import QtCore
 
+from ..core.config import DATA_DIR
+
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
 CRED = pathlib.Path.home() / ".dsh" / ".credentials.yaml"
+HISTORY_FILE = DATA_DIR / "chat_history.json"
 SYSTEM_PROMPT = (
     "你是小鲸，长在大鹏（设计师）桌面上的助手。"
     "回答要短、直接、口语化，尽量不超过 60 个字，不要列长清单，不要客套。"
@@ -78,8 +81,31 @@ class ChatService(QtCore.QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._history = []
+        self._history = self._load_history()
         self._worker = None
+
+    @staticmethod
+    def _load_history() -> list:
+        try:
+            rows = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+            if not isinstance(rows, list):
+                return []
+            out = []
+            for r in rows[-40:]:
+                if isinstance(r, dict) and r.get("role") in ("user", "assistant") and isinstance(r.get("content"), str):
+                    out.append({"role": r["role"], "content": r["content"]})
+            return out
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _save_history(self):
+        try:
+            HISTORY_FILE.parent.mkdir(exist_ok=True)
+            tmp = HISTORY_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._history, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, HISTORY_FILE)
+        except Exception:  # noqa: BLE001
+            pass
 
     def ask(self, text: str) -> bool:
         text = (text or "").strip()
@@ -101,12 +127,15 @@ class ChatService(QtCore.QObject):
         self._history.append({"role": "assistant", "content": text})
         if len(self._history) > 40:
             del self._history[:-20]
+        self._save_history()
         self.reply.emit(text)
 
     def _on_fail(self, msg: str):
         if self._history and self._history[-1]["role"] == "user":
             self._history.pop()
+            self._save_history()
         self.failed.emit(msg)
 
     def reset(self):
         self._history.clear()
+        self._save_history()
