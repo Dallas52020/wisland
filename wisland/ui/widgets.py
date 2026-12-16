@@ -7,6 +7,7 @@ import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.config import cfg
 from .anim import Spring, clamp
 from .iosicons import draw_icon
 from .theme import W, icon_font, theme, ui_font
@@ -31,11 +32,62 @@ def painter(w: QtWidgets.QWidget) -> QtGui.QPainter:
     return p
 
 
-def glass_surface(p, r: QtCore.QRectF, rad: float | None = None, boost: float = 0.0):
+def squircle_path(r: QtCore.QRectF, rad: float, n: float | None = None, steps: int = 18) -> QtGui.QPainterPath:
+    """# CARD_SQUIRCLE: G2 连续圆角（超椭圆 |x|^n+|y|^n=1；指数越小越清爽，越大越鼓）。
+
+    直边与圆角衔接处曲率为 0，没有圆弧（G1）那种曲率突变，观感是苹果式连续圆角。
+    n 省略时读取 settings 里的 ui.card_squircle_n（外观页滑块可调），范围 2.2–6.0。
+    """
+    if n is None:
+        try:
+            n = float(cfg.get("ui.card_squircle_n", 3.5))
+        except Exception:  # noqa: BLE001
+            n = 3.5
+    n = max(2.2, min(6.0, float(n)))
+    path = QtGui.QPainterPath()
+    rad = max(0.0, min(float(rad), min(r.width(), r.height()) / 2.0))
+    if rad <= 0.5 or r.width() <= 1 or r.height() <= 1:
+        path.addRect(r)
+        return path
+    L, T, R, B = r.left(), r.top(), r.right(), r.bottom()
+    pw = 2.0 / n
+
+    def pts(cx, cy, mode):
+        out = []
+        for k in range(steps + 1):
+            t = (k / steps) * (math.pi / 2.0)
+            c = math.cos(t) ** pw
+            s = math.sin(t) ** pw
+            if mode == "tr":
+                out.append(QtCore.QPointF(cx + rad * s, cy - rad * c))
+            elif mode == "br":
+                out.append(QtCore.QPointF(cx + rad * c, cy + rad * s))
+            elif mode == "bl":
+                out.append(QtCore.QPointF(cx - rad * s, cy + rad * c))
+            else:
+                out.append(QtCore.QPointF(cx - rad * c, cy - rad * s))
+        return out
+
+    path.moveTo(L + rad, T)
+    for pt in pts(R - rad, T + rad, "tr"):
+        path.lineTo(pt)
+    for pt in pts(R - rad, B - rad, "br"):
+        path.lineTo(pt)
+    for pt in pts(L + rad, B - rad, "bl"):
+        path.lineTo(pt)
+    for pt in pts(L + rad, T + rad, "tl"):
+        path.lineTo(pt)
+    path.closeSubpath()
+    return path
+
+
+def glass_surface(p, r: QtCore.QRectF, rad: float | None = None, boost: float = 0.0,
+                  shape: QtGui.QPainterPath | None = None, hairline: bool = True):
     """液态玻璃底：厚度阴影 + 平缓主体渐变 + 上沿发丝高光（沿形状、两端渐隐）。
 
     rad 默认取半高（胶囊）；卡片传圆角半径即可，顶边按直线处理。
     boost 用于悬停时整体提亮（叠加在主体两端的 alpha 上，不影响上沿高光）。
+    shape 可传入自定义轮廓路径（如 G2 连续圆角），省略时按圆角矩形绘制。
     """
     if rad is None:
         rad = r.height() / 2.0
@@ -44,7 +96,13 @@ def glass_surface(p, r: QtCore.QRectF, rad: float | None = None, boost: float = 
     # 1) 厚度：底下一层略下移的暗影，撑出玻璃边缘体积
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QtGui.QColor(0, 0, 0, 72))
-    p.drawRoundedRect(r.adjusted(0.6, 1.6, -0.6, -0.6), rad, rad)
+    if shape is not None:
+        p.save()
+        p.translate(0.0, 1.1)
+        p.drawPath(shape)
+        p.restore()
+    else:
+        p.drawRoundedRect(r.adjusted(0.6, 1.6, -0.6, -0.6), rad, rad)
     # 2) 主体：几乎平的一层，整块极缓地由亮到暗
     top = QtGui.QColor(base)
     top.setAlphaF(min(1.0, base.alphaF() * 1.10 + boost))
@@ -54,7 +112,12 @@ def glass_surface(p, r: QtCore.QRectF, rad: float | None = None, boost: float = 
     g.setColorAt(0.0, top)
     g.setColorAt(1.0, bot)
     p.setBrush(QtGui.QBrush(g))
-    p.drawRoundedRect(r, rad, rad)
+    if shape is not None:
+        p.drawPath(shape)
+    else:
+        p.drawRoundedRect(r, rad, rad)
+    if not hairline:
+        return
     # 3) 上沿高光：0.75px 发丝线，沿形状走约 40% 周长，两端渐隐
     _pw = 0.75
     _rr = r.adjusted(_pw / 2.0, _pw / 2.0, -_pw / 2.0, -_pw / 2.0)
@@ -107,6 +170,109 @@ def glass_surface(p, r: QtCore.QRectF, rad: float | None = None, boost: float = 
     p.drawPath(_path)
     p.restore()
 # GLASS_SURFACE: 液态玻璃材质单一实现（导航块 / 卡片共用）
+
+def _ui_param(key: str, default: float) -> float:
+    try:
+        return float(cfg.get(f"ui.{key}", default))
+    except Exception:  # noqa: BLE001
+        return float(default)
+
+
+def frosted_card(p: QtGui.QPainter, r: QtCore.QRectF, rad: float, boost: float = 0.0) -> None:
+    """# CARD_V3: 统一卡片材质——液态玻璃底 + 上黑下透渐变羽化 + 细镜边 + 顶/底高光带。
+
+    # CARD_PARAM_TUNE: 外观参数都在 设置 → 外观 里可调（ui.card_*）：
+    半径分两档（传入 >=52 视为大卡，40–51 视为正文卡），超椭圆指数 n，顶部压暗、渐隐终点，
+    顶/底高光强度、高光线宽，镜边强度，玻璃底亮度。
+    """
+    if rad >= 52:
+        rad = _ui_param("card_radius_large", 56.0)
+    elif rad >= 40:
+        rad = _ui_param("card_radius_small", 48.0)
+    rad = max(0.0, min(float(rad), min(r.width(), r.height()) / 2.0))
+    # CARD_SQUIRCLE: 全部卡片圆角改用 G2 连续超椭圆圆角
+    path = squircle_path(r, rad)
+    # CARD_GLASS_TOGGLE: 关闭「液态玻璃效果」后退化为普通简洁卡片（无玻璃底/压暗/镜边/高光）
+    # CARD_FLAT_BRIGHT: 普通卡片底色比原 card 略亮一档（alpha ×1.6）
+    if _ui_param("card_glass_enabled", 1.0) < 0.5:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.card(1.6))
+        p.drawPath(path)
+        return
+    gboost = boost + max(-0.2, min(0.5, _ui_param("card_glass_boost", 0.0)))
+    # 卡片自带贴合轮廓的高光，玻璃底不再画发丝弧线（大圆角时会露出半圆弧残影）
+    glass_surface(p, r, rad, boost=gboost, shape=path, hairline=False)
+    p.save()
+    p.setClipPath(path)
+    sc = QtGui.QLinearGradient(0, r.top(), 0, r.bottom())
+    top_a = int(max(0.0, min(255.0, _ui_param("card_scrim_top", 236.0))))
+    fade = max(0.25, min(1.0, _ui_param("card_scrim_fade", 0.72)))
+    if theme.dark:
+        sc.setColorAt(0.0, QtGui.QColor(4, 4, 6, top_a))
+        sc.setColorAt(fade * 0.5, QtGui.QColor(4, 4, 6, int(top_a * 0.70)))
+        sc.setColorAt(fade, QtGui.QColor(4, 4, 6, int(top_a * 0.17)))
+        sc.setColorAt(1.0, QtGui.QColor(4, 4, 6, 0))
+    else:
+        lt = int(top_a * 0.11)
+        sc.setColorAt(0.0, QtGui.QColor(0, 0, 0, lt))
+        sc.setColorAt(fade * 0.76, QtGui.QColor(0, 0, 0, int(lt * 0.30)))
+        sc.setColorAt(1.0, QtGui.QColor(0, 0, 0, 0))
+    p.fillPath(path, sc)
+    p.restore()
+    rim_a = int(max(0.0, min(160.0, _ui_param("card_rim_alpha", 30.0))))
+    rim = QtGui.QColor(255, 255, 255, rim_a) if theme.dark else QtGui.QColor(0, 0, 0, int(rim_a * 0.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QtGui.QPen(rim, 1.0))
+    p.drawPath(squircle_path(r.adjusted(0.5, 0.5, -0.5, -0.5), max(0.0, rad - 0.5)))
+    # CARD_EDGE_GLOW: 顶光效果——顶端与底端各一条细窄高光带（平缓渐隐，无中心凸起，底端弱于顶端）
+    hw = max(0.3, min(3.0, _ui_param("card_glow_width", 1.1)))
+    g_top = int(max(0.0, min(255.0, _ui_param("card_glow_top", 112.0))))
+    g_bot = int(max(0.0, min(255.0, _ui_param("card_glow_bottom", 46.0))))
+    if not theme.dark:
+        g_top, g_bot = min(255, int(g_top * 1.8)), min(255, int(g_bot * 2.2))
+    # CARD_RIM_GLOW: 贴合镜边形状的内侧高光带（宽度可调；竖向渐变：顶亮、侧淡、底弱）
+    rw = max(0.0, min(6.0, _ui_param("card_rim_glow_width", 1.6)))
+    if rw > 0.05:
+        inset = rw / 2.0 + 0.4
+        rpath = squircle_path(r.adjusted(inset, inset, -inset, -inset), max(0.0, rad - inset))
+        vg = QtGui.QLinearGradient(0, r.top(), 0, r.bottom())
+        a_top = int(g_top * 0.75)
+        a_bot = int(g_bot * 0.85)
+        a_mid = int(max(g_top, g_bot) * 0.05)
+        vg.setColorAt(0.0, QtGui.QColor(255, 255, 255, a_top))
+        vg.setColorAt(0.18, QtGui.QColor(255, 255, 255, max(a_mid, int(a_top * 0.35))))
+        vg.setColorAt(0.5, QtGui.QColor(255, 255, 255, a_mid))
+        vg.setColorAt(0.82, QtGui.QColor(255, 255, 255, max(a_mid, int(a_bot * 0.5))))
+        vg.setColorAt(1.0, QtGui.QColor(255, 255, 255, a_bot))
+        p.save()
+        p.setClipPath(path)
+        pen = QtGui.QPen(QtGui.QBrush(vg), rw)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(pen)
+        p.drawPath(rpath)
+        p.restore()
+    # CARD_EDGE_GLOW: 沿卡片边缘轮廓走的高光线（线宽=card_glow_width；顶端最亮，两侧渐隐，底端弱）
+    if g_top > 0 or g_bot > 0:
+        einset = hw / 2.0 + 0.4
+        epath = squircle_path(r.adjusted(einset, einset, -einset, -einset), max(0.0, rad - einset))
+        eg = QtGui.QLinearGradient(0, r.top(), 0, r.bottom())
+        eg.setColorAt(0.0, QtGui.QColor(255, 255, 255, g_top))
+        eg.setColorAt(0.10, QtGui.QColor(255, 255, 255, int(g_top * 0.68)))
+        eg.setColorAt(0.24, QtGui.QColor(255, 255, 255, int(g_top * 0.20)))
+        eg.setColorAt(0.50, QtGui.QColor(255, 255, 255, 0))
+        eg.setColorAt(0.76, QtGui.QColor(255, 255, 255, int(g_bot * 0.20)))
+        eg.setColorAt(0.90, QtGui.QColor(255, 255, 255, int(g_bot * 0.68)))
+        eg.setColorAt(1.0, QtGui.QColor(255, 255, 255, g_bot))
+        p.save()
+        p.setClipPath(path)
+        pen = QtGui.QPen(QtGui.QBrush(eg), hw)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(pen)
+        p.drawPath(epath)
+        p.restore()
+
 
 def track_surface(p: QtGui.QPainter, r: QtCore.QRectF) -> None:
     """# SEG_TRACK: 分段控件的长胶囊底槽（内凹 + 发丝边），与顶部导航同款。"""
@@ -841,7 +1007,7 @@ class Sparkline(QtWidgets.QWidget, Themed):
 
 class Card(QtWidgets.QFrame, Themed):
     """轻卡片：极淡的白色圆角底（无描边、无分割线）。"""
-    def __init__(self, parent=None, radius: float = 18, alpha: float = 1.0, glass: bool = False):
+    def __init__(self, parent=None, radius: float = 48, alpha: float = 1.0, glass: bool = False):
         super().__init__(parent)
         self.radius = radius
         self.alpha = alpha
@@ -850,12 +1016,8 @@ class Card(QtWidgets.QFrame, Themed):
 
     def paintEvent(self, e):
         p = painter(self)
-        if self.glass:
-            glass_surface(p, QtCore.QRectF(self.rect()), self.radius)
-            return
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.card(self.alpha))
-        p.drawRoundedRect(QtCore.QRectF(self.rect()), self.radius, self.radius)
+        # CARD_V3: 所有 Card 统一使用液态玻璃 + 上黑下透 + 细镜边
+        frosted_card(p, QtCore.QRectF(self.rect()), self.radius)
 
 
 class ScrollArea(QtWidgets.QScrollArea):

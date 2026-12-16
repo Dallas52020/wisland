@@ -12,195 +12,89 @@ from ...core.config import cfg, expand
 from ..anim import Spring, clamp
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed, fmt_time,
-                       glass_surface, hbox,
+                       frosted_card, glass_surface, hbox,
                        painter, rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
 
 
-# ======================================================================== 播放卡片
-class Progress(QtWidgets.QWidget, Themed):
-    seek = QtCore.Signal(float)
+# ======================================================================== 播放卡片（MEDIA_CARD_V2）
+class MediaCard(Card):
+    """液态玻璃播放卡（MEDIA_CARD_V2）。
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFixedHeight(22)
-        self.pos_ = 0.0
-        self.dur = 0.0
-        self.stamp = 0.0
-        self.playing = False
-        self.hover = 0.0
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hook_theme()
+    参考排版：上黑下透、渐变羽化；左上封面 + 封面下方歌名，右侧歌词（当前句高亮），
+    下方 Apple Music 式细进度条 + 已播/剩余时间，底部三个无底图标（上一首 / 播放暂停 / 下一首）。
+    160×160 逻辑画布，随卡片实际尺寸等比缩放。
+    """
+    CARD = 160.0
+    M = 12.0
+    COVER = 64.0
+    COVER_R = 10.0
+    LYR_X = 84.0
+    LYR_W = 64.0
+    CTRL_Y = 139.0
+    CTRL_DX = 38.0
 
-    def set_state(self, m: dict):
-        self.pos_ = float(m.get("position") or 0)
-        self.dur = float(m.get("duration") or 0)
-        self.stamp = float(m.get("stamp") or time.monotonic())
-        self.playing = bool(m.get("playing"))
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent, 56, glass=True)
+        self.ctx = ctx
+        self._cover_pm: QtGui.QPixmap | None = None
+        self._title = "未在播放"
+        self._playing = False
+        self._pos = 0.0
+        self._dur = 0.0
+        self._stamp = time.monotonic()
+        self._has = False
+        self.lyrics = None
+        self.h = 0.0
+        self._hov = Spring(0, 260, 0.6, 0.004)
+        self._ht = QtCore.QTimer(self, interval=16, timeout=self._hover_tick)
+        self._hover_btn: str | None = None
+        self._press_btn: str | None = None
+        self._seek_hover = False
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._tick = QtCore.QTimer(self, interval=250, timeout=self.update)
+
+    # ---------- 数据 ----------
+    def set_cover(self, img):
+        self._cover_pm = rounded_pixmap(img, int(self.COVER), self.COVER_R) if img is not None else None
+        if self._cover_pm is not None and self._cover_pm.isNull():
+            self._cover_pm = None
+        self.update()
+
+    def set_lyrics(self, lyr):
+        self.lyrics = lyr if lyr else None
+        self.update()
+
+    def set_media(self, m: dict):
+        self._has = bool(m.get("has_session") and m.get("title"))
+        self._title = m.get("title") or "未在播放"
+        self._playing = bool(m.get("playing"))
+        self._pos = float(m.get("position") or 0)
+        self._dur = float(m.get("duration") or 0)
+        self._stamp = float(m.get("stamp") or time.monotonic())
+        if self._playing:
+            self._tick.start()
+        else:
+            self._tick.stop()
         self.update()
 
     def current(self) -> float:
-        p = self.pos_ + ((time.monotonic() - self.stamp) if self.playing else 0)
-        return clamp(p, 0, self.dur) if self.dur else p
+        p = self._pos + ((time.monotonic() - self._stamp) if self._playing else 0)
+        return clamp(p, 0, self._dur) if self._dur else max(0.0, p)
 
-    def mouseReleaseEvent(self, e):
-        if self.dur > 0:
-            self.seek.emit(clamp(e.position().x() / max(1, self.width()), 0, 1) * self.dur)
+    def _lyric_now(self) -> tuple[int, str]:
+        if not self.lyrics or not self._has:
+            return -1, ""
+        try:
+            idx, line, _tr = self.lyrics.at(self.current())
+            return idx, line
+        except Exception:  # noqa: BLE001
+            return -1, ""
 
-    def paintEvent(self, e):
-        p = painter(self)
-        r = QtCore.QRectF(self.rect())
-        y = 6
-        th = 4 + 3 * self.hover
-        tr = QtCore.QRectF(0, y - th / 2, r.width(), th)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.track())
-        p.drawRoundedRect(tr, th / 2, th / 2)
-        cur = self.current()
-        if self.dur > 0:
-            p.setBrush(theme.text(0.85 + 0.15 * self.hover))
-            p.drawRoundedRect(QtCore.QRectF(0, y - th / 2, max(th, r.width() * cur / self.dur), th), th / 2, th / 2)
-        p.setFont(ui_font(10.5, num=True))
-        p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(0, 10, 60, 12), Qt.AlignmentFlag.AlignLeft, fmt_time(cur))
-        if self.dur > 0:
-            p.drawText(QtCore.QRectF(r.width() - 60, 10, 60, 12), Qt.AlignmentFlag.AlignRight, fmt_time(self.dur))
-
-
-class CoverView(QtWidgets.QWidget):
-    """封面：悬停时轻微放大上浮，并在身后透出封面主色的柔光。"""
-    def __init__(self, size: int, parent=None):
-        super().__init__(parent)
-        self.size_ = size
-        self.pm: QtGui.QPixmap | None = None
-        self.glow = QtGui.QColor(255, 255, 255, 0)
-        self.h = 0.0
-        self.setFixedSize(size + 12, size + 12)
-
-    def set_pixmap(self, pm, glow: QtGui.QColor | None):
-        self.pm = pm
-        self.glow = glow or QtGui.QColor(255, 255, 255, 0)
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        c = QtCore.QRectF(self.rect()).center()
-        s = 1.0 + 0.07 * self.h
-        r = QtCore.QRectF(0, 0, self.size_ * s, self.size_ * s)
-        r.moveCenter(c - QtCore.QPointF(0, 2.5 * self.h))
-        if self.h > 0.01 and self.glow.alpha():
-            g = QtGui.QRadialGradient(r.center() + QtCore.QPointF(0, 6), r.width() * 0.75)
-            col = QtGui.QColor(self.glow)
-            col.setAlpha(round(150 * self.h))
-            g.setColorAt(0, col)
-            col2 = QtGui.QColor(self.glow)
-            col2.setAlpha(0)
-            g.setColorAt(1, col2)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(g)
-            p.drawEllipse(r.adjusted(-8, -4, 8, 14))
-        if self.pm is not None:
-            p.drawPixmap(r.toRect(), self.pm)
-
-
-class CoverTitle(QtWidgets.QWidget):
-    """封面在上方居中（正对播放键），标题压在封面下沿、向两侧延伸，但不超出播放卡片。"""
-    COVER = 58
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.pm: QtGui.QPixmap | None = None
-        self.glow = QtGui.QColor(255, 255, 255, 0)
-        self.h = 0.0
-        self.title = "未在播放"
-        self.sub = ""
-        self.setFixedHeight(self.COVER + 30)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-        theme.changed.connect(self.update)
-
-    def set_pixmap(self, pm, glow):
-        self.pm = pm
-        self.glow = glow or QtGui.QColor(255, 255, 255, 0)
-        self.update()
-
-    def set_text(self, title, sub):
-        self.title, self.sub = title, sub
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        W_ = self.width()
-        s = 1.0 + 0.07 * self.h
-        size = self.COVER * s
-        cr = QtCore.QRectF(0, 0, size, size)
-        cr.moveCenter(QtCore.QPointF(W_ / 2, 4 + self.COVER / 2 - 2.5 * self.h))
-        if self.h > 0.01 and self.glow.alpha():
-            g = QtGui.QRadialGradient(cr.center() + QtCore.QPointF(0, 6), cr.width() * 0.8)
-            c1 = QtGui.QColor(self.glow)
-            c1.setAlpha(round(150 * self.h))
-            c2 = QtGui.QColor(self.glow)
-            c2.setAlpha(0)
-            g.setColorAt(0, c1)
-            g.setColorAt(1, c2)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(g)
-            p.drawEllipse(cr.adjusted(-10, -6, 10, 14))
-        if self.pm is not None:
-            p.drawPixmap(cr.toRect(), self.pm)
-        # 标题：压住封面下沿，左右延伸（限制在卡片内），底下垫一块半透明玻璃保证可读
-        f = ui_font(13.5, W.DemiBold)
-        fm = QtGui.QFontMetrics(f)
-        text = self.title + (f"  ·  {self.sub}" if self.sub else "")
-        maxw = W_ - 16
-        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(maxw - 20))
-        tw = fm.horizontalAdvance(text) + 20
-        tr = QtCore.QRectF((W_ - tw) / 2, cr.bottom() - 12, tw, fm.height() + 8)
-        p.setFont(f)
-        sh = QtGui.QColor(0, 0, 0, 120) if theme.dark else QtGui.QColor(255, 255, 255, 170)
-        p.setPen(sh)
-        for dx, dy in ((0, 1), (1, 0), (-1, 0), (0, -1)):
-            p.drawText(tr.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, text)
-        p.setPen(theme.text())
-        p.drawText(tr, Qt.AlignmentFlag.AlignCenter, text)
-
-
-class MediaCard(Card):
-    def __init__(self, ctx, parent=None):
-        super().__init__(parent, 20, glass=True)
-        self.ctx = ctx
-        self.cover_px: QtGui.QPixmap | None = None
-        self.cover = CoverTitle(self)
-        self._hov = Spring(0, 260, 0.6, 0.004)
-        self._ht = QtCore.QTimer(self, interval=16, timeout=self._hover_tick)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.title = Label("未在播放", 15, W.DemiBold)
-        self.artist = Label("", 12.5, level=2)
-        self.app = Label("", 11, level=3)
-        self.prog = Progress()
-        self.prev = IconButton(G.PREV, 34, 15, "上一首")
-        self.play = IconButton(G.PLAY, 40, 18, "播放 / 暂停", filled=True)
-        self.next = IconButton(G.NEXT, 34, 15, "下一首")
-        self.open_btn = PillButton("打开网易云", G.MUSIC, height=28)
-        self.prev.clicked.connect(lambda: ctx.media.prev())
-        self.next.clicked.connect(lambda: ctx.media.next())
-        self.play.clicked.connect(lambda: ctx.media.play_pause())
-        self.prog.seek.connect(lambda s: ctx.media.seek(s))
-        self.open_btn.clicked.connect(self._open_player)
-        self.open_btn.hide()
-        self.title.hide()
-        self.artist.hide()
-        self.app.hide()
-        # STRAY_TOPLEVEL: 隐藏的预留控件挂回卡片，避免成为无主顶层窗口
-        for _w in (self.title, self.artist, self.app, self.open_btn):
-            _w.setParent(self)
-        ctrls = hbox(None, self.prev, self.play, self.next, None, spacing=8)   # 播放键正对封面
-        self.setLayout(vbox(self.cover, self.prog, ctrls, None, spacing=0, margins=(10, 6, 10, 6)))
-        self._tick = QtCore.QTimer(self, interval=500, timeout=self.prog.update)
-        self._set_cover(None)
-
-    # --- 悬停动画 ---
+    # ---------- 悬停 / 点击 ----------
     def enterEvent(self, e):
         self._hov.to(1.0, 260, 0.6)
         self._ht.start()
@@ -208,68 +102,230 @@ class MediaCard(Card):
     def leaveEvent(self, e):
         self._hov.to(0.0, 220, 0.8)
         self._ht.start()
+        self._hover_btn = None
+        self._press_btn = None
+        self._seek_hover = False
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
 
     def _hover_tick(self):
         self._hov.step(0.016)
-        h = max(0.0, self._hov.x)
-        self.cover.h = h
-        self.cover.update()
-        self.prog.hover = h
-        self.prog.update()
+        self.h = max(0.0, self._hov.x)
         self.update()
         if self._hov.rest:
             self._ht.stop()
 
+    def _scale(self) -> float:
+        return max(0.01, self.width() / self.CARD)
+
+    def _logical(self, pos: QtCore.QPointF) -> QtCore.QPointF:
+        s = self._scale()
+        return QtCore.QPointF(pos.x() / s, pos.y() / s)
+
+    def _hit(self, lp: QtCore.QPointF) -> str | None:
+        if 125.0 <= lp.y() <= 153.0:
+            for name, cx in (("prev", 80.0 - self.CTRL_DX), ("play", 80.0), ("next", 80.0 + self.CTRL_DX)):
+                if abs(lp.x() - cx) <= 15.0:
+                    return name
+        if 94.0 <= lp.y() <= 124.0 and self.M <= lp.x() <= self.CARD - self.M:
+            return "seek"
+        return None
+
+    def mouseMoveEvent(self, e):
+        lp = self._logical(e.position())
+        hit = self._hit(lp)
+        btn = hit if hit in ("prev", "play", "next") else None
+        seek = hit == "seek" and self._dur > 0
+        if btn != self._hover_btn or seek != self._seek_hover:
+            self._hover_btn = btn
+            self._seek_hover = seek
+            self.update()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if (btn or seek) else Qt.CursorShape.ArrowCursor)
+        e.accept()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._press_btn = self._hit(self._logical(e.position()))
+            self.update()
+        e.accept()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            lp = self._logical(e.position())
+            hit = self._hit(lp)
+            was = self._press_btn
+            self._press_btn = None
+            if hit == was and hit is not None:
+                if hit == "prev":
+                    self.ctx.media.prev()
+                elif hit == "play":
+                    self.ctx.media.play_pause()
+                elif hit == "next":
+                    self.ctx.media.next()
+                elif hit == "seek" and self._dur > 0:
+                    frac = clamp((lp.x() - self.M) / max(1.0, self.CARD - 2 * self.M), 0.0, 1.0)
+                    self.ctx.media.seek(frac * self._dur)
+            self.update()
+        e.accept()
+
+    # ---------- 绘制 ----------
+    def _fg(self, a: float = 1.0) -> QtGui.QColor:
+        c = QtGui.QColor(255, 255, 255) if theme.dark else QtGui.QColor(theme.text(1.0))
+        c.setAlphaF(max(0.0, min(1.0, a)))
+        return c
+
+    def _paint_lyrics(self, p: QtGui.QPainter):
+        lyr = self.lyrics
+        if not lyr or not self._has or not getattr(lyr, "lines", None):
+            return
+        lines = lyr.lines
+        n = len(lines)
+        idx, _ = self._lyric_now()
+        slots = 5
+        lh = self.COVER / slots
+        f_cur = ui_font(9.5, W.DemiBold)
+        f_dim = ui_font(8.5)
+        fm_cur = QtGui.QFontMetricsF(f_cur)
+        fm_dim = QtGui.QFontMetricsF(f_dim)
+        p.save()
+        p.setClipRect(QtCore.QRectF(self.LYR_X - 2, self.M, self.LYR_W + 2, self.COVER))
+        if idx < 0:
+            # 前奏：未到第一句时淡淡预览开头几行
+            for k in range(min(4, n)):
+                text = fm_dim.elidedText(lines[k], Qt.TextElideMode.ElideRight, int(self.LYR_W))
+                p.setFont(f_dim)
+                p.setPen(self._fg(0.34 - 0.07 * k))
+                slot = QtCore.QRectF(self.LYR_X, self.M + k * lh, self.LYR_W, lh)
+                p.drawText(slot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+            p.restore()
+            return
+        cur_slot = 2
+        alphas = {-2: 0.24, -1: 0.44, 0: 1.0, 1: 0.50, 2: 0.27}
+        for k in range(slots):
+            li = idx + (k - cur_slot)
+            if li < 0 or li >= n:
+                continue
+            off = li - idx
+            if off == 0:
+                text = fm_cur.elidedText(lines[li], Qt.TextElideMode.ElideRight, int(self.LYR_W))
+                p.setFont(f_cur)
+                p.setPen(self._fg(1.0))
+            else:
+                text = fm_dim.elidedText(lines[li], Qt.TextElideMode.ElideRight, int(self.LYR_W))
+                p.setFont(f_dim)
+                p.setPen(self._fg(alphas.get(off, 0.24)))
+            slot = QtCore.QRectF(self.LYR_X, self.M + k * lh, self.LYR_W, lh)
+            p.drawText(slot, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        p.restore()
+
+    @staticmethod
+    def _draw_triangle(p: QtGui.QPainter, cx: float, cy: float, w: float, h: float, direction: int,
+                       color: QtGui.QColor):
+        path = QtGui.QPainterPath()
+        path.moveTo(cx - direction * w / 2.0, cy - h / 2.0)
+        path.lineTo(cx + direction * w / 2.0, cy)
+        path.lineTo(cx - direction * w / 2.0, cy + h / 2.0)
+        path.closeSubpath()
+        pen = QtGui.QPen(color)
+        pen.setWidthF(1.2)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(color)
+        p.drawPath(path)
+
+    def _paint_controls(self, p: QtGui.QPainter):
+        # MEDIA_ICON_V2: 参考图样式——实心圆角双三角（上一首/下一首）与两条粗圆角竖条（暂停）/实心三角（播放）
+        items = (
+            ("prev", 80.0 - self.CTRL_DX, "skip", -1),
+            ("play", 80.0, "paused" if self._playing else "play", 1),
+            ("next", 80.0 + self.CTRL_DX, "skip", 1),
+        )
+        for name, cx, kind, direction in items:
+            hov = name == self._hover_btn
+            press = name == self._press_btn
+            a = 1.0 if hov else 0.90
+            sc = 0.92 if press else (1.10 if hov else 1.0)
+            color = self._fg(a)
+            p.save()
+            p.translate(cx, self.CTRL_Y)
+            p.scale(sc, sc)
+            if kind == "skip":
+                tw, th, gap = 5.8, 11.2, 0.4
+                total = tw * 2 + gap
+                x0 = -total / 2.0
+                for k in (0, 1):
+                    self._draw_triangle(p, x0 + tw / 2.0 + k * (tw + gap), 0.0, tw, th, direction, color)
+            elif kind == "paused":
+                bw, bh, gap, r = 3.3, 12.4, 2.0, 1.5
+                x0 = -(bw * 2 + gap) / 2.0
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(color)
+                p.drawRoundedRect(QtCore.QRectF(x0, -bh / 2.0, bw, bh), r, r)
+                p.drawRoundedRect(QtCore.QRectF(x0 + bw + gap, -bh / 2.0, bw, bh), r, r)
+            else:
+                self._draw_triangle(p, 0.8, 0.0, 11.4, 12.6, 1, color)
+            p.restore()
+
     def paintEvent(self, e):
-        """淡白圆角卡片底；悬停时封面 / 进度条有动画。"""
-        super().paintEvent(e)
+        p = painter(self)
+        CW = self.CARD
+        p.save()
+        scale = self.width() / CW
+        p.scale(scale, scale)
+        full = QtCore.QRectF(0, 0, CW, CW)
+        # CARD_V3: 与其它卡片共用统一材质（玻璃底 + 上黑下透渐变羽化 + 细镜边）
+        frosted_card(p, full, 56.0, boost=0.05 * self.h)
 
-    def _open_player(self):
-        items = cfg.get("launcher") or []
-        it = next((i for i in items if "cloudmusic" in str(i.get("path", "")).lower()), items[0] if items else None)
-        if it:
-            self.ctx.windows.open_or_focus(expand(it["path"]), it.get("exe"))
-
-    def _set_cover(self, img):
-        px = rounded_pixmap(img, 58, 13) if img is not None else None
-        glow = None
-        if img is not None:
-            q = img if isinstance(img, QtGui.QImage) else img.toImage()
-            glow = q.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-            h, s_, v, _ = glow.getHsv()
-            glow = QtGui.QColor.fromHsv(max(0, h), min(255, int(s_ * 1.4) + 40), max(170, v))
-        if px is None:
-            pm = QtGui.QPixmap(116, 116)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QtGui.QPainter(pm)
-            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.card(1.6))
-            p.drawRoundedRect(QtCore.QRectF(0, 0, 116, 116), 26, 26)
-            p.setFont(icon_font(44))
-            p.setPen(theme.text(0.6))
-            p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, G.MUSIC)
-            p.end()
-            pm.setDevicePixelRatio(2)
-            px = pm
-        self.cover.set_pixmap(px, glow)
-
-    def set_cover(self, img):
-        self._set_cover(img)
-
-    def set_media(self, m: dict):
-        has = bool(m.get("has_session") and m.get("title"))
-        self.cover.set_text(m.get("title") or "未在播放", m.get("artist") or "")
-        self.play.set_glyph(G.PAUSE if m.get("playing") else G.PLAY)
-        self.prog.set_state(m)
-        self.prog.setVisible(True)
-        self.prog.setEnabled(has and (m.get("duration") or 0) > 0)
-        # 按钮始终可用：没有媒体会话（播放器没接入系统媒体控件）时会改发键盘媒体键
-
-        if m.get("playing"):
-            self._tick.start()
+        # 封面
+        cr = QtCore.QRectF(self.M, self.M, self.COVER, self.COVER)
+        if self._cover_pm is not None:
+            p.drawPixmap(cr.toRect(), self._cover_pm)
         else:
-            self._tick.stop()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self._fg(0.10 if theme.dark else 0.08))
+            p.drawRoundedRect(cr, self.COVER_R, self.COVER_R)
+            p.setFont(icon_font(24))
+            p.setPen(self._fg(0.55))
+            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, G.MUSIC)
+
+        # 右侧歌词
+        self._paint_lyrics(p)
+
+        # 歌名（封面下方）
+        f = ui_font(12.5, W.DemiBold)
+        fm = QtGui.QFontMetricsF(f)
+        p.setFont(f)
+        p.setPen(self._fg(0.98))
+        tr = QtCore.QRectF(self.M, self.M + self.COVER + 5, CW - 2 * self.M, 17)
+        p.drawText(tr, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   fm.elidedText(self._title, Qt.TextElideMode.ElideRight, int(tr.width())))
+
+        # 进度条 + 时间（MEDIA_PROGRESS_V2：细轨道、无圆点，仅白色已播段）
+        cur = self.current()
+        y = 106.0
+        th = 2.2 + 1.2 * self.h
+        tw = CW - 2 * self.M
+        trk = QtCore.QRectF(self.M, y - th / 2.0, tw, th)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self._fg(0.24))
+        p.drawRoundedRect(trk, th / 2.0, th / 2.0)
+        if self._dur > 0:
+            frac = clamp(cur / self._dur, 0.0, 1.0)
+            fw = max(th, tw * frac)
+            fill = QtCore.QRectF(self.M, y - th / 2.0, fw, th)
+            p.setBrush(self._fg(0.96))
+            p.drawRoundedRect(fill, th / 2.0, th / 2.0)
+            p.setFont(ui_font(8.0, num=True))
+            p.setPen(self._fg(0.62))
+            tt = QtCore.QRectF(self.M, y + 6.0, tw, 10.5)
+            p.drawText(tt, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fmt_time(cur))
+            p.drawText(tt, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       "-" + fmt_time(max(0.0, self._dur - cur)))
+
+        # 底部无底图标
+        self._paint_controls(p)
+        p.restore()
 
 
 # ======================================================================== 快捷操作 / 启动器
@@ -485,7 +541,7 @@ class HomePage(Page):
         grid.addWidget(self.a_pt, 0, 1)
         grid.addWidget(self.a_mute, 1, 0)
         grid.addWidget(self.a_live, 1, 1)
-        gw = Card(self, 20, glass=True)
+        gw = Card(self, 56, glass=True)
         gw.setFixedSize(self._grid_card(), self._grid_card())
         self.gwcard = gw
         grid.setContentsMargins(10, 16, 10, 16)
@@ -595,7 +651,7 @@ class HomePage(Page):
                                             max(0, am.right() - dx), max(0, am.bottom() - dy))
     def _build_ask_panel(self):
         """ASK_PANEL: 小鲸回答浮层，贴输入框上方、不进布局（不挤压卡片）。"""
-        panel = Card(self, 18, glass=True)
+        panel = Card(self, 48, glass=True)
         panel.hide()
         lay = vbox(spacing=6)
         lay.setContentsMargins(14, 10, 14, 12)
@@ -764,7 +820,7 @@ class AppTile(Hoverable):
         p.drawText(QtCore.QRectF(tx, r.y() + 30.0, tw, 15.0), Qt.AlignmentFlag.AlignVCenter, self.last or "")
         p.setFont(ui_font(18, W.Bold, num=True))
         p.setPen(col if self.count else theme.text3())
-        p.drawText(QtCore.QRectF(r.width() - 52.0, r.y(), 40.0, r.height()),
+        p.drawText(QtCore.QRectF(r.width() - 56.0, r.y(), 40.0, r.height()),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                    str(self.count) if self.count else "0")
 

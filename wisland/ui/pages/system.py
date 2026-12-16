@@ -104,7 +104,7 @@ class ControlsPage(Page):
         self.right_col = vbox(self.wifi, self.bt, self.proxy, self.tun, None, spacing=_st)
 
         # CTL_VPN_CARD_15x7: VPN 状态做成 15×7 横卡（1 格=20px 即 300×140），贴页面左下
-        self.card = Card(radius=18)
+        self.card = Card(radius=48)
         self.card.setFixedSize(_st * 15, _st * 7)
         _inner = _st * 15 - 32
         _mode_w = int(_inner * 0.49)
@@ -385,7 +385,7 @@ class PerfPage(Page):
         self.cpu = Meter("CPU", "#4f8cff")
         self.gpu = Meter("GPU", "#bf5af2")
         self.mem = Meter("内存", "#30d158")
-        self.net = Card(radius=18)
+        self.net = Card(radius=48)
         self.net_up = Label("", 12, W.Medium, num=True)
         self.net_dn = Label("", 12, W.Medium, num=True)
         self.disk = Label("", 11, level=3, num=True)
@@ -398,7 +398,7 @@ class PerfPage(Page):
                                 hbox(self.net_dn, (self.sp_dn, 1), spacing=6), spacing=2, margins=(12, 8, 12, 8)))
         self.top = Label("", 11.5, level=2, wrap=True)
         self.top.setFixedHeight(84)
-        topcard = Card(radius=18)
+        topcard = Card(radius=48)
         topcard.setLayout(vbox(Label("占用最高", 12, W.DemiBold, level=2), self.top, spacing=2, margins=(12, 8, 12, 8)))
         self.setLayout(vbox(hbox(self.cpu, self.gpu, self.mem, spacing=8),
                             hbox((self.net, 3), (topcard, 2), spacing=8), spacing=8))

@@ -35,7 +35,7 @@ class UsagePage(Page):
         # USAGE_FIX2: 卡片直接进页面布局（去掉 ScrollArea，避免滚动条裁掉卡片底部）
         cards = []
         for provider, keys in (("DeepSeek", ("tokens", "balance")), ("Codex", ("session", "limits"))):
-            card = Card(radius=18, glass=True)
+            card = Card(radius=56, glass=True)
             card.setFixedSize(_st * 7, _st * 7)
             labels = []
             for key in keys:

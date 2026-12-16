@@ -20,8 +20,8 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, cwd=ROOT, check=True)
 
 
-def build_zip(tag_date: str) -> Path:
-    stamp = tag_date.replace("-", "")
+def build_zip(tag_date: str, label: str = "") -> Path:
+    stamp = label or tag_date.replace("-", "")
     out = ROOT.parent / "07-发布版本" / f"Whisland_{stamp}.zip"
     root_dir = f"Wisland_{stamp}"
     count = 0
@@ -40,11 +40,13 @@ def main() -> int:
     parser.add_argument("--date", default=datetime.date.today().isoformat(), help="版本日期，默认今天")
     parser.add_argument("--message", default="", help="附加到 Release 说明的要点")
     parser.add_argument("--skip-zip", action="store_true", help="不上传 ZIP 附件")
+    parser.add_argument("--tag", default="", help="自定义 tag（默认 whisland-<date>）")
+    parser.add_argument("--label", default="", help="ZIP 文件名/根目录用的标签（默认日期去横线）")
+    parser.add_argument("--title", default="", help="Release 标题（默认 Whisland <date> 完整版）")
     args = parser.parse_args()
 
-    tag = f"whisland-{args.date}"
-    stamp = args.date.replace("-", "")
-    zip_path = None if args.skip_zip else build_zip(args.date)
+    tag = args.tag or f"whisland-{args.date}"
+    zip_path = None if args.skip_zip else build_zip(args.date, args.label)
 
     run(["git", "add", "-A"])
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
@@ -59,7 +61,7 @@ def main() -> int:
              f"- 版本日期：{args.date}\n- 源码：main 分支\n")
     if args.message:
         notes += f"- 更新：{args.message}\n"
-    cmd = ["gh", "release", "create", tag, "--repo", REPO, "--title", f"Whisland {args.date} 完整版",
+    cmd = ["gh", "release", "create", tag, "--repo", REPO, "--title", args.title or f"Whisland {args.date} 完整版",
            "--notes", notes, "--latest"]
     if zip_path is not None:
         cmd.append(str(zip_path))

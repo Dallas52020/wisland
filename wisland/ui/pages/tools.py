@@ -10,7 +10,7 @@ from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Segmented, Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, TextEdit,
-                       glass_surface, hbox, painter,
+                       frosted_card, glass_surface, hbox, painter,
                        vbox)
 from .base import Page
 
@@ -87,9 +87,9 @@ class ClipRow(Hoverable):
         # CLIP_GLASS: 剪贴板卡片用液态玻璃（与主页卡片同材质）
         if self.flash:
             p.setBrush(theme.active_pill())
-            p.drawRoundedRect(r, 20, 20)
+            p.drawRoundedRect(r, 56, 56)
         else:
-            glass_surface(p, r, 20.0, boost=0.16 * self._hover.x)
+            frosted_card(p, r, 56.0, boost=0.16 * self._hover.x)
         body = QtCore.QRectF(r.x() + 12, r.y() + 12, r.width() - 24, r.height() - 48)
         if self.flash:
             p.setFont(ui_font(14, W.DemiBold))
@@ -306,7 +306,7 @@ class LiveView(QtWidgets.QWidget):
         if not d:
             e.ignore()
             return
-        self.scroll = clamp(self.scroll + d / 120.0 * 52.0, 0.0, self._max_scroll())
+        self.scroll = clamp(self.scroll + d / 120.0 * 56.0, 0.0, self._max_scroll())
         self.update()
         e.accept()
 
@@ -681,7 +681,7 @@ class TranslatePage(Page):
         clipb.clicked.connect(lambda: ctx.actions.translate_clipboard(show_page=True))
         self.copy = IconButton(G.COPY, 30, 13, "复制译文")
         self.copy.clicked.connect(self._copy)
-        self.out_card = Card(radius=16)
+        self.out_card = Card(radius=48)
         self.out = QtWidgets.QLabel()
         self.out.setWordWrap(True)
         self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -711,7 +711,7 @@ class TranslatePage(Page):
         self.view.hint = "播放日语视频后点「开始聆听」" + (
             "" if ctx.live.available()[0] else "\n（第一次使用会先自动下载约 630MB 的识别模型）")
         clear.clicked.connect(self.view.clear)
-        live_card = Card(radius=16)
+        live_card = Card(radius=48)
         live_card.setLayout(vbox((self.view, 1), margins=(10, 8, 10, 8)))
         live_w = QtWidgets.QWidget()
         # LIVE_GAP_1CELL: 按钮行与字幕卡片之间保留 1 格（vbox spacing=8 会叠加，故插 _st - 8）

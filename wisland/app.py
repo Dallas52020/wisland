@@ -14,6 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .core import bg
 from .core.config import CONFIG_PATH, DATA_DIR, ROOT, cfg, expand
+from .core.version import VERSION
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -115,10 +116,15 @@ def main():
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Whisland.Desktop")
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)  # ANIM_HR: 1ms 计时精度，保证高刷动画定时器准时触发
+        except Exception:  # noqa: BLE001
+            pass
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
     app = QtWidgets.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Whisland")
+    app.setApplicationVersion(VERSION)
     bg.init()
 
     lock = QtCore.QLockFile(str(DATA_DIR / "wisland.lock"))
@@ -214,10 +220,13 @@ def main():
         if k != media_st["lyr"]:
             media_st["lyr"] = k
             compact.set_lyrics(None)
+            P["home"].media.set_lyrics(None)
         if k:
             lyr = ctx.lyrics.get(m)
             if lyr is not None and compact.lyrics is not lyr:
                 compact.set_lyrics(lyr)
+            if lyr is not None:
+                P["home"].media.set_lyrics(lyr)
 
     def on_lyrics_ready(k):
         if k == media_st["lyr"]:
@@ -523,6 +532,12 @@ def main():
         "get_corner_radius": lambda: island.corner_radius(),
         "preview_corner_radius": lambda r: island.set_corner_radius(r, save=False),
         "corner_radius": lambda r: island.set_corner_radius(r, save=True),
+        "get_card_n": lambda: float(cfg.get("ui.card_squircle_n", 3.5)),
+        "preview_card_n": lambda v: set_ui_param("card_squircle_n", v, save=False),
+        "card_n": lambda v: set_ui_param("card_squircle_n", v, save=True),
+        "get_ui_param": lambda key, default: float(cfg.get(f"ui.{key}", default)),
+        "preview_ui_param": lambda key, v: set_ui_param(key, v, save=False),
+        "ui_param": lambda key, v: set_ui_param(key, v, save=True),
         "get_expand_width": lambda: island.expand_width(),
         "preview_expand_width": lambda w: island.set_expand_width(w, save=False),
         "expand_width": lambda w: island.set_expand_width(w, save=True),
@@ -563,6 +578,12 @@ def main():
         "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
                                 island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),
     })
+    def set_ui_param(key: str, v, save: bool):
+        cfg.set(f"ui.{key}", round(float(v), 3), save=save)
+        island.update()
+        for w in island.findChildren(QtWidgets.QWidget):
+            w.update()
+
     island.set_always_on_top(cfg.get("island.always_on_top", True))
     island.nav.add_right_button(G.GEAR, "设置", lambda: settings_panel.toggle(island.nav))
     island.settings_panel = settings_panel
@@ -664,6 +685,12 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
         harness.stop()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:  # noqa: BLE001
+                pass
         cfg.save()
         lock.unlock()
     app.aboutToQuit.connect(shutdown)

@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .anim import Spring, clamp, ease_out
 from .theme import G, W, theme, ui_font
 from .iosicons import draw_icon
-from .widgets import IconButton, Label, PillButton, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
+from .widgets import IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
 from .trial_controls import TrialButton, TrialSegmented, TrialSlider, TrialSwitch  # TRIAL_PAGE_01
 
 Qt = QtCore.Qt
@@ -24,13 +24,47 @@ STYLE_LABELS = ["吸附", "悬浮"]
 # 一级分类：id / 标题 / 图标 / 副标题
 CATEGORIES = [
     ("appearance", "外观", "sun", "主题 · 展开方式"),
-    ("pages", "页面", "apps", "显示哪些页面"),
+    ("pages", "功能中心", "apps", "各页面显示开关"),
     ("behavior", "行为", "pointer", "细边 · 穿透 · 置顶 · 居中"),
     ("music", "音乐", "music", "播放列表文件夹"),
     ("system", "系统", "gear", "配置 · 目录 · 自启"),
+    ("version", "版本", "info", "版本信息 · 更新记录"),
+    ("update", "软件更新", "update", "检查更新 · 下载最新版"),
     ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
     ("test", "测试", "sliders", "液态玻璃控件样张"),  # TRIAL_PAGE_01
 ]
+
+
+def _fetch_latest_release() -> dict:
+    """后台线程：读取 GitHub 最新 Release。"""
+    import json as _json
+    import urllib.request as _url
+    api = "https://api.github.com/repos/Dallas52020/wisland/releases/latest"
+    req = _url.Request(api, headers={"User-Agent": "Whisland-Update-Check",
+                                     "Accept": "application/vnd.github+json"})
+    with _url.urlopen(req, timeout=12) as resp:
+        return _json.loads(resp.read().decode("utf-8"))
+
+
+class _Para(QtWidgets.QLabel):
+    """设置页可换行段落（QLabel 自带 heightForWidth，滚动区里高度正确）。"""
+
+    def __init__(self, text: str, px: float = 11.5, level: int = 2, parent=None):
+        super().__init__(text, parent)
+        self._level = level
+        self.setWordWrap(True)
+        self.setFont(ui_font(px))
+        self._restyle()
+        theme.changed.connect(self._restyle)
+
+    def _level_color(self) -> QtGui.QColor:
+        return theme.text() if self._level == 1 else theme.text2() if self._level == 2 else theme.text3()
+
+    def _restyle(self):
+        try:
+            self.setStyleSheet(f"color:{theme.qss_color(self._level_color())};")
+        except RuntimeError:
+            pass
 
 
 class Toggle(QtWidgets.QWidget, Themed):
@@ -238,6 +272,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self._anim.setEasingCurve(QtCore.QEasingCurve.Type.InOutQuad)
         self._after = None
         self._current = None  # 当前二级页 id，None = 一级分类页
+        self._sub = None      # CARD_SETTINGS_SUBPAGE: 三级子页标记（"card" = 外观 → 卡片）
         self._build()
         # THICK_GLASS: 设置页所有交互控件统一厚玻璃形体（不改全局，主页/控制页不受影响）
         for _w in self.findChildren(QtWidgets.QWidget):
@@ -251,13 +286,13 @@ class SettingsPanel(QtWidgets.QWidget):
 
     # ---------- 构造 ----------
     def _build(self):
-        close = IconButton("", 26, 11, "关闭", vector_icon="close")
+        close = IconButton("", 34, 15, "关闭", vector_icon="close")  # HEADER_BTN_BIG
         close.clicked.connect(self.fade_out)
-        self.back_btn = IconButton("", 26, 11, "返回", vector_icon="chevron_left")  # 左箭头
+        self.back_btn = IconButton("", 34, 15, "返回", vector_icon="chevron_left")  # 左箭头 # HEADER_BTN_BIG
         self.back_btn.setVisible(False)
         self.back_btn.clicked.connect(self._go_root)
         drag = DragHandle()
-        drag.setFixedHeight(30)
+        drag.setFixedHeight(36)  # HEADER_BTN_BIG: 容纳更大的返回/关闭按钮
         self.title = Label("设置", 15, W.DemiBold)
         drag.setLayout(hbox(self.back_btn, (self.title, 1), spacing=6))
         header = hbox((drag, 1), close, spacing=6)
@@ -268,7 +303,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
 
         # ---- 一级：分类页 ----
-        root_lay = vbox(spacing=8, margins=(16, 4, 16, 14))
+        root_lay = vbox(spacing=8, margins=(0, 4, 0, 14))  # ROOT_WIDE: 一级分类行加宽，与顶栏外沿对齐
         self.category_rows: dict[str, CategoryRow] = {}
         for cid, title, icon_name, subtitle in CATEGORIES:
             row = CategoryRow(cid, title, icon_name, subtitle)
@@ -287,6 +322,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.detail_pages["behavior"] = self._page_behavior()
         self.detail_pages["music"] = self._page_music()
         self.detail_pages["system"] = self._page_system()
+        self.detail_pages["version"] = self._page_version()
+        self.detail_pages["update"] = self._page_update()
         self.detail_pages["dev"] = self._page_dev()
         self.detail_pages["test"] = self._page_test()  # TRIAL_PAGE_01
 
@@ -295,6 +332,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.stack.addWidget(self.root_page)
         for cid, _, _, _ in CATEGORIES:
             self.stack.addWidget(self.detail_pages[cid])
+        self._card_idx = self.stack.addWidget(self._page_card())  # CARD_SETTINGS_SUBPAGE
+        self._ap_page_idx = self.stack.addWidget(self._page_appearance_page())  # APPEARANCE_PAGES_SUBPAGE
 
         self.setLayout(vbox(header, self.bridge_label, 4, (self.stack, 1),
                             spacing=5, margins=(16, 14, 16, 14)))
@@ -319,13 +358,6 @@ class SettingsPanel(QtWidgets.QWidget):
         cur_style = self.cb.get("get_style", lambda: "snap")()
         self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
         self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
-        self.corner_slider = Slider(G.SLIDERS, height=34)
-        _corner_now = max(0.0, min(30.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
-        self.corner_slider.set_value(_corner_now / 30.0, animate=False)
-        self.corner_slider.label = f"{round(_corner_now)}px"
-        self.corner_slider.moved.connect(lambda v: self._corner_label(v))
-        self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 30.0))
-        self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 30.0))
         # 展开宽度：4 格（dev.grid_step*4，当前 80px）为步进
         self.width_slider = Slider(G.SLIDERS, height=34)
         _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
@@ -340,11 +372,51 @@ class SettingsPanel(QtWidgets.QWidget):
         self.width_slider.moved.connect(lambda v: self._width_label(v))
         self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
         self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
+        self.card_entry = CategoryRow("__card__", "卡片", "card", "圆角、压暗、高光、镜边、亮度")
+        self.card_entry.clicked.connect(lambda _cid: self._open_card_settings())
+        self.page_entry = CategoryRow("__pages__", "页面", "apps", "圆角与页面功能")
+        self.page_entry.clicked.connect(lambda _cid: self._open_appearance_pages())
         return self._wrap(Label("主题", 12, level=2), self.theme_seg,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
-                          Label("圆角", 12, level=2), self.corner_slider,
-                          Label("展开宽度", 12, level=2), self.width_slider, None)
+                          Label("展开宽度", 12, level=2), self.width_slider,
+                          self.card_entry, self.page_entry, None)
+
+    def _ui_slider(self, key: str, lo: float, hi: float, default: float, fmt, tip: str = ""):
+        """CARD_TUNE_SLIDERS: 通用参数滑块：拖动实时预览，松手保存到 ui.<key>。"""
+        s = Slider(G.SLIDERS, height=34)
+        try:
+            cur = float(self.cb.get("get_ui_param", lambda k, d: d)(key, default))
+        except Exception:  # noqa: BLE001
+            cur = float(default)
+        cur = max(lo, min(hi, cur))
+        s.set_value((cur - lo) / (hi - lo), animate=False)
+        s.label = fmt(cur)
+        if tip:
+            s.setToolTip(tip)
+
+        def _moved(v, s=s, key=key, lo=lo, hi=hi, fmt=fmt):
+            val = lo + v * (hi - lo)
+            s.label = fmt(val)
+            s.update()
+            self.cb.get("preview_ui_param", lambda k, x: None)(key, val)
+
+        def _released(v, key=key, lo=lo, hi=hi):
+            self.cb.get("ui_param", lambda k, x: None)(key, lo + v * (hi - lo))
+
+        s.moved.connect(_moved)
+        s.released.connect(_released)
+        return s
+
+    def _scroll_wrap(self, content: QtWidgets.QWidget) -> QtWidgets.QWidget:
+        """外观页控件变多后放进透明滚动区，窗口尺寸不变。"""
+        sc = ScrollArea()
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        lay = QtWidgets.QVBoxLayout(sc.inner)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(content)
+        lay.addStretch(1)
+        return sc
 
     def _width_label(self, v: float):
         """宽度滑块显示吸附后的像素值与格数。"""
@@ -360,8 +432,152 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _corner_label(self, v: float):
         """圆角滑块显示实际像素值（0-30px），不是百分比。"""
-        self.corner_slider.label = f"{round(v * 30)}px"
+        self.corner_slider.label = f"{round(v * 60)}px"
         self.corner_slider.update()
+
+    def _page_card(self):
+        """CARD_SETTINGS_SUBPAGE: 外观 → 卡片：全部卡片外观参数。"""
+        self.card_n_slider = Slider(G.SLIDERS, height=34)
+        self._card_n_lo, self._card_n_hi = 2.2, 6.0
+        _n_now = max(self._card_n_lo, min(self._card_n_hi, float(self.cb.get("get_card_n", lambda: 3.5)())))
+        self.card_n_slider.set_value((_n_now - self._card_n_lo) / (self._card_n_hi - self._card_n_lo), animate=False)
+        self.card_n_slider.label = f"{_n_now:.1f}"
+        self.card_n_slider.setToolTip("卡片圆角弧度：越大越鼓，越小越接近圆弧（2.2–6.0）")
+        self.card_n_slider.moved.connect(lambda v: self._card_n_label(v))
+        self.card_n_slider.moved.connect(lambda v: self.cb.get("preview_card_n", lambda n: None)(
+            self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
+        self.card_n_slider.released.connect(lambda v: self.cb.get("card_n", lambda n: None)(
+            self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
+        # CARD_TUNE_SLIDERS: 卡片外观全部参数（设置 → 外观 → 卡片，实时预览 + 松手保存）
+        s_rl = self._ui_slider("card_radius_large", 0.0, 88.0, 56.0, lambda v: f"{round(v)}px",
+                               "大卡（音乐 / 快捷 / 天气 / 股票 / 剪贴板 / 用量）圆角半径")
+        s_rs = self._ui_slider("card_radius_small", 0.0, 88.0, 48.0, lambda v: f"{round(v)}px",
+                               "正文卡（浮层 / 翻译 / 详情 / 控制）圆角半径")
+        s_st = self._ui_slider("card_scrim_top", 0.0, 255.0, 236.0, lambda v: f"{round(v)}",
+                               "卡片顶部压暗强度（0–255）")
+        s_sf = self._ui_slider("card_scrim_fade", 0.25, 1.0, 0.72, lambda v: f"{round(v * 100)}%",
+                               "暗部向下渐隐的终点位置")
+        s_gt = self._ui_slider("card_glow_top", 0.0, 255.0, 112.0, lambda v: f"{round(v)}",
+                               "顶端高光带强度")
+        s_gb = self._ui_slider("card_glow_bottom", 0.0, 255.0, 46.0, lambda v: f"{round(v)}",
+                               "底端高光带强度")
+        s_gw = self._ui_slider("card_glow_width", 0.4, 3.0, 1.1, lambda v: f"{v:.1f}px",
+                               "高光带线宽")
+        s_rgw = self._ui_slider("card_rim_glow_width", 0.0, 6.0, 1.6, lambda v: f"{v:.1f}px",
+                                "贴合镜边形状的内侧高光宽度（0 = 关闭）")
+        s_ra = self._ui_slider("card_rim_alpha", 0.0, 128.0, 30.0, lambda v: f"{round(v)}",
+                               "1px 细镜边强度")
+        s_gbl = self._ui_slider("card_glass_boost", -0.10, 0.30, 0.0, lambda v: f"{v:+.2f}",
+                                "卡片玻璃底亮度微调（负值更暗，正值更亮）")
+        self._card_sliders = {"card_radius_large": s_rl, "card_radius_small": s_rs,
+                              "card_scrim_top": s_st, "card_scrim_fade": s_sf,
+                              "card_glow_top": s_gt, "card_glow_bottom": s_gb,
+                              "card_glow_width": s_gw, "card_rim_glow_width": s_rgw,
+                              "card_rim_alpha": s_ra,
+                              "card_glass_boost": s_gbl}
+        # CARD_GLASS_TOGGLE: 液态玻璃效果开关；关闭时光效滑块渐隐折叠
+        try:
+            _glass_on = float(self.cb.get("get_ui_param", lambda k, d: d)("card_glass_enabled", 1.0)) >= 0.5
+        except Exception:  # noqa: BLE001
+            _glass_on = True
+        self.card_glass_toggle = Toggle("液态玻璃效果", _glass_on)
+        self.card_glass_toggle.setFixedHeight(28)
+        self.card_glass_toggle.setMinimumWidth(0)
+        self.card_glass_toggle.setMaximumWidth(16777215)
+        self.card_glass_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                             QtWidgets.QSizePolicy.Policy.Fixed)
+        self.card_glass_toggle.changed.connect(self._on_card_glass_toggle)
+        fx = QtWidgets.QWidget()
+        fx.setLayout(vbox(Label("顶部压暗", 12, level=2), s_st,
+                          Label("暗部渐隐终点", 12, level=2), s_sf,
+                          Label("顶端高光", 12, level=2), s_gt,
+                          Label("底端高光", 12, level=2), s_gb,
+                          Label("高光线宽", 12, level=2), s_gw,
+                          Label("高光宽度", 12, level=2), s_rgw,
+                          Label("镜边强度", 12, level=2), s_ra,
+                          Label("卡片亮度", 12, level=2), s_gbl,
+                          spacing=10, margins=(0, 0, 0, 0)))
+        self.card_fx_wrap = fx
+        self._card_fx_eff = None
+        self._card_fx_anim = None
+        if not _glass_on:
+            fx.setMaximumHeight(0)
+            fx.hide()
+        page = self._wrap(self.card_glass_toggle, fx,
+                          Label("圆角弧度", 12, level=2), self.card_n_slider,
+                          Label("圆角·大卡", 12, level=2), s_rl,
+                          Label("圆角·正文卡", 12, level=2), s_rs, None)
+        return self._scroll_wrap(page)
+
+    def _on_card_glass_toggle(self, on: bool):
+        try:
+            self.cb.get("ui_param", lambda k, x: None)("card_glass_enabled", 1.0 if on else 0.0)
+        except Exception:  # noqa: BLE001
+            pass
+        self._animate_card_fx(bool(on))
+
+    def _animate_card_fx(self, on: bool):
+        """光效滑块组：开启时展开淡入，关闭时渐隐折叠（动画高度 + 透明度）。"""
+        fx = getattr(self, "card_fx_wrap", None)
+        if fx is None:
+            return
+        old_anim = getattr(self, "_card_fx_anim", None)
+        if old_anim is not None:
+            try:
+                old_anim.stop()
+            except RuntimeError:
+                pass
+        eff = getattr(self, "_card_fx_eff", None)
+        if eff is None:
+            eff = QtWidgets.QGraphicsOpacityEffect(fx)
+            self._card_fx_eff = eff
+            fx.setGraphicsEffect(eff)
+        max_h = fx.maximumHeight()
+        start_h = float(max_h) if max_h < 100000 else float(fx.height() or fx.sizeHint().height())
+        if on:
+            fx.show()
+            if start_h <= 0.5 or max_h <= 0.5:
+                fx.setMaximumHeight(0)
+                start_h = 0.0
+            target_h = float(fx.sizeHint().height())
+        else:
+            if start_h <= 0.5:
+                fx.setMaximumHeight(0)
+                fx.hide()
+                eff.setOpacity(0.0)
+                return
+            target_h = 0.0
+        pos = QtCore.QPropertyAnimation(fx, b"maximumHeight")
+        pos.setDuration(260 if on else 200)
+        pos.setEasingCurve(QtCore.QEasingCurve.Type.InOutCubic)
+        pos.setStartValue(start_h)
+        pos.setEndValue(target_h)
+        op = QtCore.QPropertyAnimation(eff, b"opacity")
+        op.setDuration(260 if on else 180)
+        op.setEasingCurve(QtCore.QEasingCurve.Type.InOutCubic)
+        op.setStartValue(float(eff.opacity()))
+        op.setEndValue(1.0 if on else 0.0)
+        grp = QtCore.QParallelAnimationGroup(self)
+        grp.addAnimation(pos)
+        grp.addAnimation(op)
+
+        def _done():
+            if on:
+                fx.setMaximumHeight(16777215)
+            else:
+                fx.setMaximumHeight(0)
+                fx.hide()
+            self._card_fx_anim = None
+
+        grp.finished.connect(_done)
+        self._card_fx_anim = grp
+        grp.start()
+
+    def _card_n_label(self, v: float):
+        """卡片圆角弧度滑块显示超椭圆指数（2.2–6.0）。"""
+        n = self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)
+        self.card_n_slider.label = f"{n:.1f}"
+        self.card_n_slider.update()
 
     def _page_pages(self):
         # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿
@@ -382,6 +598,18 @@ class SettingsPanel(QtWidgets.QWidget):
         box = QtWidgets.QWidget()
         box.setLayout(rows)
         return self._wrap(Label("显示页面", 12, level=2), box, None)
+
+    def _page_appearance_page(self):
+        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（圆角调节 + 后续页面相关新功能）。"""
+        self.corner_slider = Slider(G.SLIDERS, height=34)
+        _corner_now = max(0.0, min(60.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
+        self.corner_slider.set_value(_corner_now / 60.0, animate=False)
+        self.corner_slider.label = f"{round(_corner_now)}px"
+        self.corner_slider.moved.connect(lambda v: self._corner_label(v))
+        self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 60.0))
+        self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 60.0))
+        hint = Label("更多页面相关功能将在这里加入", 11.5, level=3)
+        return self._wrap(Label("圆角", 12, level=2), self.corner_slider, hint, None)
 
     def _page_behavior(self):
         self.t_edge = Toggle("极简细边", self.cb["get_edge_strip"]())
@@ -468,6 +696,118 @@ class SettingsPanel(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
         self._apply_dev_visibility()
+
+    def _page_version(self):
+        """VERSION_PAGE: 版本信息 + 各版本号更新内容（向下滚动查看）。"""
+        import platform
+        import PySide6
+        from ..core.version import (APP_NAME, APP_NAME_EN, VERSION, BUILD_DATE, AUTHOR, REPO_URL,
+                                    UPSTREAM_URL, RELEASES)
+
+        def info_row(key: str, value: str):
+            return hbox(Label(key, 12, level=3), (Label(value, 12, level=1), 1), spacing=8)
+
+        blocks = [
+            Label(f"{APP_NAME} · {APP_NAME_EN}", 16, W.DemiBold),
+            Label(f"版本 v{VERSION} · {BUILD_DATE}", 12.5, level=2),
+            4,
+            info_row("作者", AUTHOR),
+            info_row("仓库", REPO_URL.replace("https://", "")),
+            info_row("运行环境", f"Python {platform.python_version()} · PySide6 {PySide6.__version__}"),
+            info_row("上游项目", UPSTREAM_URL.replace("https://", "")),
+            6,
+            Label("更新记录", 12, level=2),
+        ]
+        for rel in RELEASES:
+            head = f"{rel['version']} · {rel['date']}" + (" · 当前版本" if rel.get("current") else "")
+            blocks.append(Label(head, 13, W.DemiBold))
+            blocks.append(_Para("\n".join("· " + n for n in rel["notes"]), 11.5, 2))
+        blocks.append(None)
+        return self._scroll_wrap(self._wrap(*blocks))
+
+    def _page_update(self):
+        """UPDATE_PAGE: 软件更新——检查 GitHub Releases 最新版本、查看说明并打开发布页。"""
+        from ..core.version import VERSION, BUILD_DATE, REPO_URL
+        self._update_url = None
+        self._update_busy = False
+        self._update_checked = False
+        self.update_current_big = Label(f"v{VERSION} · {BUILD_DATE}", 17, W.DemiBold)
+        self.update_status = Label("尚未检查更新", 12.5, level=2)
+        self.update_btn = PillButton("检查更新", G.REFRESH, height=32, primary=True, glass=True)
+        self.update_btn.clicked.connect(lambda: self._check_update(False))
+        self.update_page_btn = PillButton("打开发布页", G.OPEN, height=32, glass=True)
+        self.update_page_btn.clicked.connect(self._open_release_page)
+        self.update_ver = Label("—", 13, W.DemiBold)
+        self.update_meta = Label("", 11, level=3)
+        self.update_notes = _Para("点击「检查更新」获取最新版本信息", 11.5, 2)
+        page = self._wrap(
+            Label("当前版本", 12, level=2),
+            self.update_current_big,
+            self.update_status,
+            hbox(self.update_btn, self.update_page_btn, None, spacing=8),
+            8,
+            Label("最新版本", 12, level=2),
+            self.update_ver,
+            self.update_meta,
+            self.update_notes,
+            8,
+            Label(f"更新源：{REPO_URL.replace('https://', '')} · GitHub Releases", 11, level=3),
+            None,
+        )
+        return self._scroll_wrap(page)
+
+    def _check_update(self, auto: bool = False):
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self._update_checked = True
+        self.update_status.setText("正在检查更新…")
+        self.update_status.set_color(theme.text3())
+        self.update_notes.setText("正在连接 GitHub Releases…")
+        from ..core.bg import run_bg
+        run_bg(_fetch_latest_release, on_done=self._on_update_ok, on_error=self._on_update_fail)
+
+    def _on_update_ok(self, data: dict):
+        self._update_busy = False
+        from ..core.version import is_newer_release
+        tag = str(data.get("tag_name") or "").strip()
+        name = str(data.get("name") or tag or "未知版本").strip()
+        published = str(data.get("published_at") or "")[:10]
+        body = str(data.get("body") or "").strip()
+        assets = data.get("assets") or []
+        self._update_url = str(data.get("html_url") or "") or "https://github.com/Dallas52020/wisland/releases/latest"
+        newer = is_newer_release(tag)
+        if newer:
+            self.update_status.setText(f"发现新版本 {tag or name}")
+            self.update_status.set_color(QtGui.QColor("#ff9f0a"))
+        else:
+            self.update_status.setText("已是最新版本")
+            self.update_status.set_color(QtGui.QColor("#30d158"))
+        self.update_ver.setText(name)
+        meta = []
+        if tag and tag != name:
+            meta.append(tag)
+        if published:
+            meta.append(f"发布于 {published}")
+        if assets:
+            meta.append(f"{len(assets)} 个附件")
+        self.update_meta.setText(" · ".join(meta) or " ")
+        if body:
+            if len(body) > 1400:
+                body = body[:1400].rstrip() + "…"
+            self.update_notes.setText(body)
+        else:
+            self.update_notes.setText("该版本没有提供更新说明，可打开发布页查看详情。")
+
+    def _on_update_fail(self, err):
+        self._update_busy = False
+        self.update_status.setText("检查更新失败（网络不可用或无法访问 GitHub）")
+        self.update_status.set_color(QtGui.QColor("#ff6b6b"))
+        self.update_notes.setText("请检查网络后重试，或点「打开发布页」在浏览器中查看。")
+
+    def _open_release_page(self):
+        url = self._update_url or "https://github.com/Dallas52020/wisland/releases/latest"
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
 
     def _page_dev(self):
         self.dev_info = Label("—", 11, level=2, wrap=True)
@@ -607,12 +947,39 @@ class SettingsPanel(QtWidgets.QWidget):
         titles = {c[0]: c[1] for c in CATEGORIES}
         ids = [c[0] for c in CATEGORIES]
         idx = ids.index(cid) + 1
+        self._sub = None
         self._current = cid
         self.title.setText(titles[cid])
         self.back_btn.setVisible(True)
         self._slide_to(idx, 1)
+        if cid == "update" and not getattr(self, "_update_checked", False):
+            QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+
+    def _open_card_settings(self):
+        """CARD_SETTINGS_SUBPAGE: 外观 → 卡片 子页。"""
+        self._sub = "card"
+        self._current = "appearance"
+        self.title.setText("卡片")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._card_idx, 1)
+
+    def _open_appearance_pages(self):
+        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页。"""
+        self._sub = "page"
+        self._current = "appearance"
+        self.title.setText("页面")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._ap_page_idx, 1)
 
     def _go_root(self):
+        if self._sub in ("card", "page"):
+            self._sub = None
+            self._current = "appearance"
+            self.title.setText("外观")
+            self.back_btn.setVisible(True)
+            ids = [c[0] for c in CATEGORIES]
+            self._slide_to(ids.index("appearance") + 1, -1)
+            return
         if self._current is None:
             return
         self._current = None

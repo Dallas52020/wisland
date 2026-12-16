@@ -338,7 +338,7 @@ class Island(QtWidgets.QWidget):
         # ---- 计时器 ----
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(16)
+        self.timer.setInterval(self._frame_ms())
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
         self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=260, timeout=self._long_press)
@@ -484,7 +484,7 @@ class Island(QtWidgets.QWidget):
         return getattr(self, "_corner_radius", 30.0)
 
     def set_corner_radius(self, r: float, save: bool = True):
-        r = max(0.0, min(30.0, float(r)))
+        r = max(0.0, min(60.0, float(r)))
         self._corner_radius = r
         if save:
             cfg.set("island.corner_radius", round(r, 2))
@@ -786,6 +786,16 @@ class Island(QtWidgets.QWidget):
         self.neck_s.snap(0)
 
     # ================================================================ 每帧
+    def _frame_ms(self) -> int:
+        """ANIM_HR: 动画帧间隔跟随屏幕刷新率（60Hz≈16ms / 120Hz≈8ms / 143Hz≈7ms），夹在 4–16ms。"""
+        try:
+            hz = float(self.scr.refreshRate() or 0.0)
+        except Exception:  # noqa: BLE001
+            hz = 0.0
+        if hz < 30.0:
+            hz = 60.0
+        return max(4, min(16, int(round(1000.0 / hz))))
+
     def _kick(self):
         if not self.timer.isActive():
             self._last = time.perf_counter()
@@ -899,12 +909,12 @@ class Island(QtWidgets.QWidget):
         self._update_geometry()
         if not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
-            self.timer.setInterval(16)
+            self.timer.setInterval(self._frame_ms())
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
-            # 只有常态动画：表情 / 音乐律动 / 提醒时 60fps，空闲（只有圆角呼吸）时 30fps
-            self.timer.setInterval(16 if self.compact.busy() else 33)
+            # 只有常态动画：表情 / 音乐律动 / 提醒时按屏幕刷新率，空闲（只有圆角呼吸）时 30fps
+            self.timer.setInterval(self._frame_ms() if self.compact.busy() else 33)
         else:
-            self.timer.setInterval(16)
+            self.timer.setInterval(self._frame_ms())
 
     # ================================================================ 形状计算
     def _nearest_edge(self, body: QtCore.QRectF) -> tuple[str, float]:

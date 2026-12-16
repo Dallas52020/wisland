@@ -48,6 +48,20 @@ DEFAULTS: dict = {
         "remember_pos": False,      # 记忆上次位置：关闭时每次贴屏幕右下角弹出
         "win_pos": None,            # 设置浮窗记住的位置 [x, y]；None = 未记录
     },
+    "ui": {
+        "card_glass_enabled": True,   # 卡片「液态玻璃效果」开关；关闭后退化为普通简洁卡片
+        "card_squircle_n": 3.5,       # 卡片圆角超椭圆指数（2.2–6.0：越大越鼓，越小越接近圆弧）
+        "card_radius_large": 56.0,    # 大卡圆角半径（音乐/快捷/天气/股票/剪贴板/用量）
+        "card_radius_small": 48.0,    # 正文卡圆角半径（浮层/翻译/详情/控制）
+        "card_scrim_top": 236.0,      # 卡片顶部压暗 alpha（0–255）
+        "card_scrim_fade": 0.72,      # 暗部向下渐隐终点（0.25–1.0）
+        "card_glow_top": 112.0,       # 顶端高光带强度
+        "card_glow_bottom": 46.0,     # 底端高光带强度
+        "card_glow_width": 1.1,       # 高光带线宽（px）
+        "card_rim_glow_width": 1.6,   # 贴合镜边形状的内侧高光宽度（px，0 = 关闭）
+        "card_rim_alpha": 30.0,       # 1px 镜边强度
+        "card_glass_boost": 0.0,      # 卡片玻璃底亮度微调（-0.1–0.3）
+    },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",
         "translate": "Ctrl+Alt+J",

@@ -94,6 +94,36 @@ def _sliders(p: QtGui.QPainter) -> None:
         p.drawEllipse(QtCore.QPointF(cx, y), 2.3, 2.3)
 
 
+def _card(p: QtGui.QPainter) -> None:
+    p.drawRoundedRect(QtCore.QRectF(4.0, 5.5, 16.0, 13.0), 4.0, 4.0)
+    _line(p, 8.0, 8.0, 16.0, 8.0)
+    _line(p, 8.0, 16.0, 16.0, 16.0)
+
+
+def _info(p: QtGui.QPainter) -> None:
+    p.drawEllipse(QtCore.QPointF(12.0, 12.0), 8.6, 8.6)
+    p.drawEllipse(QtCore.QPointF(12.0, 8.1), 1.0, 1.0)
+    _line(p, 12.0, 11.2, 12.0, 16.6)
+
+
+def _update(p: QtGui.QPainter) -> None:
+    rect = QtCore.QRectF(4.4, 4.4, 15.2, 15.2)
+    path = QtGui.QPainterPath()
+    path.arcMoveTo(rect, 65.0)
+    path.arcTo(rect, 65.0, 250.0)
+    p.drawPath(path)
+    cx = cy = 12.0
+    r = 7.6
+    a = math.radians(65.0)
+    x = cx + r * math.cos(a)
+    y = cy - r * math.sin(a)
+    tx, ty = -math.sin(a), -math.cos(a)
+    nx, ny = math.cos(a), -math.sin(a)
+    ln = 2.4
+    p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + tx * ln + nx * ln * 0.85, y + ty * ln + ny * ln * 0.85))
+    p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + tx * ln - nx * ln * 0.85, y + ty * ln - ny * ln * 0.85))
+
+
 def _chevron_right(p: QtGui.QPainter) -> None:
     path = QtGui.QPainterPath(QtCore.QPointF(9.0, 5.0))
     path.lineTo(16.0, 12.0)
@@ -121,6 +151,9 @@ ICONS = {
     "gear": _gear,
     "cpu": _cpu,
     "sliders": _sliders,
+    "card": _card,
+    "info": _info,
+    "update": _update,
     "chevron_right": _chevron_right,
     "chevron_left": _chevron_left,
     "close": _close,

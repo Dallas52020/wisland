@@ -10,7 +10,7 @@ from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
-                       Sparkline, Themed, glass_surface, hbox, painter, vbox)
+                       Sparkline, Themed, frosted_card, glass_surface, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -134,7 +134,7 @@ class MarketCard(Hoverable):
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        glass_surface(p, r, 20.0, boost=0.18 * self._hover.x + (0.08 if self.active else 0.0))
+        frosted_card(p, r, 56.0, boost=0.18 * self._hover.x + (0.08 if self.active else 0.0))
         # STOCK_CARDS_3x7: 顶行市场名 + 家数
         p.setFont(ui_font(12.5, W.DemiBold))
         p.setPen(theme.text() if self.active else theme.text(0.86))
@@ -189,7 +189,7 @@ class StocksPage(Page):
         self.add_edit.returnPressed.connect(self._do_search)
         self.add_edit.installEventFilter(self)
         # 分时卡片
-        self.detail = Card(radius=16)
+        self.detail = Card(radius=48)
         self.d_name = Label("", 13, W.DemiBold)
         self.d_price = Label("", 13, W.DemiBold, num=True, align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.spark = Sparkline()
@@ -574,7 +574,7 @@ class WeatherCard(Hoverable):
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        glass_surface(p, r, 20.0, boost=0.12 * self._hover.x)
+        frosted_card(p, r, 56.0, boost=0.12 * self._hover.x)
         d = self.d
         if not d:
             p.setFont(ui_font(11.5))
