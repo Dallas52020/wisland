@@ -25,6 +25,22 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 
 创建桌面与开始菜单快捷方式：在项目根目录运行 `.\runtime\python.exe scripts\install_shortcuts.py`（卸载源码版时加 `--remove` 可一并删除快捷方式）。
 
+### 发布与更新（GitHub）
+
+仓库：https://github.com/Dallas52020/wisland 。每更新一版发布：
+
+```bat
+.\runtime\python.exe scripts\release_github.py --message "本次更新要点"
+```
+
+自动打包完整运行 ZIP（不含个人配置与数据）→ 提交并推送 main → 打 `whisland-YYYY-MM-DD` tag → 上传为 GitHub Release 附件。
+
+下载最新完整版到当前目录并解压：
+
+```bat
+.\runtime\python.exe scripts\fetch_latest.py --dest . --extract
+```
+
 开机自启：右键灵动岛 → 开机自启。
 
 卸载源码版时，先取消「开机自启」并从托盘退出。如果要保留设置、单词本或模型，先备份 `config.json`、`data` 和 `models`，然后删除解压出的项目文件夹。
