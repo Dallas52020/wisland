@@ -1,0 +1,155 @@
+# -*- coding: utf-8 -*-
+"""设置页 iOS 风格线性图标：Qt 原生矢量绘制，不依赖图标字体。"""
+from __future__ import annotations
+
+import math
+
+from PySide6 import QtCore, QtGui
+
+VIEW = 24.0
+INSET = 0.70
+STROKE = 1.6
+
+
+def _pen(color: QtGui.QColor, width: float) -> QtGui.QPen:
+    pen = QtGui.QPen(color, width)
+    pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
+    return pen
+
+
+def _line(p: QtGui.QPainter, x1: float, y1: float, x2: float, y2: float) -> None:
+    p.drawLine(QtCore.QPointF(x1, y1), QtCore.QPointF(x2, y2))
+
+
+def _sun(p: QtGui.QPainter) -> None:
+    p.drawEllipse(QtCore.QPointF(12.0, 12.0), 4.2, 4.2)
+    for i in range(8):
+        angle = math.radians(i * 45.0)
+        c, s = math.cos(angle), math.sin(angle)
+        _line(p, 12.0 + 7.0 * c, 12.0 + 7.0 * s,
+              12.0 + 9.5 * c, 12.0 + 9.5 * s)
+
+
+def _apps(p: QtGui.QPainter) -> None:
+    for x in (4.0, 14.0):
+        for y in (4.0, 14.0):
+            p.drawRoundedRect(QtCore.QRectF(x, y, 6.0, 6.0), 1.4, 1.4)
+
+
+def _pointer(p: QtGui.QPainter) -> None:
+    path = QtGui.QPainterPath(QtCore.QPointF(5.0, 3.0))
+    path.lineTo(19.0, 11.0)
+    path.lineTo(13.0, 13.0)
+    path.lineTo(17.0, 19.0)
+    path.lineTo(14.0, 21.0)
+    path.lineTo(10.0, 14.0)
+    path.lineTo(6.0, 18.0)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
+def _music(p: QtGui.QPainter) -> None:
+    stems = QtGui.QPainterPath(QtCore.QPointF(9.0, 18.0))
+    stems.lineTo(9.0, 6.0)
+    stems.lineTo(19.0, 4.0)
+    stems.lineTo(19.0, 16.0)
+    p.drawPath(stems)
+    _line(p, 9.0, 9.0, 19.0, 7.0)
+    p.drawEllipse(QtCore.QPointF(6.5, 18.0), 2.5, 2.2)
+    p.drawEllipse(QtCore.QPointF(16.5, 16.0), 2.5, 2.2)
+
+
+def _gear(p: QtGui.QPainter) -> None:
+    path = QtGui.QPainterPath()
+    step = math.tau / 8.0
+    for tooth in range(8):
+        for offset, radius in ((-0.50, 8.1), (-0.27, 10.0), (0.27, 10.0), (0.50, 8.1)):
+            angle = tooth * step + offset * step - math.pi / 2.0
+            point = QtCore.QPointF(12.0 + radius * math.cos(angle),
+                                   12.0 + radius * math.sin(angle))
+            if tooth == 0 and offset == -0.50:
+                path.moveTo(point)
+            else:
+                path.lineTo(point)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawEllipse(QtCore.QPointF(12.0, 12.0), 3.2, 3.2)
+
+
+def _cpu(p: QtGui.QPainter) -> None:
+    p.drawRoundedRect(QtCore.QRectF(5.0, 5.0, 14.0, 14.0), 2.0, 2.0)
+    p.drawRoundedRect(QtCore.QRectF(9.0, 9.0, 6.0, 6.0), 1.0, 1.0)
+    for pos in (8.0, 12.0, 16.0):
+        _line(p, pos, 2.0, pos, 5.0)
+        _line(p, pos, 19.0, pos, 22.0)
+        _line(p, 2.0, pos, 5.0, pos)
+        _line(p, 19.0, pos, 22.0, pos)
+
+
+def _sliders(p: QtGui.QPainter) -> None:
+    for y, cx in ((6.0, 9.0), (12.0, 15.0), (18.0, 7.0)):
+        _line(p, 3.0, y, cx - 2.3, y)
+        _line(p, cx + 2.3, y, 21.0, y)
+        p.drawEllipse(QtCore.QPointF(cx, y), 2.3, 2.3)
+
+
+def _chevron_right(p: QtGui.QPainter) -> None:
+    path = QtGui.QPainterPath(QtCore.QPointF(9.0, 5.0))
+    path.lineTo(16.0, 12.0)
+    path.lineTo(9.0, 19.0)
+    p.drawPath(path)
+
+
+def _chevron_left(p: QtGui.QPainter) -> None:
+    path = QtGui.QPainterPath(QtCore.QPointF(15.0, 5.0))
+    path.lineTo(8.0, 12.0)
+    path.lineTo(15.0, 19.0)
+    p.drawPath(path)
+
+
+def _close(p: QtGui.QPainter) -> None:
+    _line(p, 6.0, 6.0, 18.0, 18.0)
+    _line(p, 18.0, 6.0, 6.0, 18.0)
+
+
+ICONS = {
+    "sun": _sun,
+    "apps": _apps,
+    "pointer": _pointer,
+    "music": _music,
+    "gear": _gear,
+    "cpu": _cpu,
+    "sliders": _sliders,
+    "chevron_right": _chevron_right,
+    "chevron_left": _chevron_left,
+    "close": _close,
+}
+
+
+def draw_icon(painter: QtGui.QPainter, name: str, rect: QtCore.QRectF,
+              color: QtGui.QColor, stroke_width: float | None = None) -> None:
+    """在目标矩形内居中绘制 24×24 图标；线宽随实际尺寸与 DPR 缩放。"""
+    fn = ICONS.get(name)
+    if fn is None:
+        raise KeyError(f"unknown vector icon: {name}")
+    target = QtCore.QRectF(rect)
+    painter.save()
+    try:
+        side = min(target.width(), target.height())
+        scale = side * INSET / VIEW if side > 0.0 else 0.0
+        if scale <= 0.0:
+            return
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        painter.translate(target.center())
+        painter.scale(scale, scale)
+        painter.translate(-VIEW / 2.0, -VIEW / 2.0)
+        width = STROKE if stroke_width is None else max(0.1, float(stroke_width))
+        painter.setPen(_pen(color, width))
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        fn(painter)
+    finally:
+        painter.restore()
+
+
+__all__ = ["ICONS", "draw_icon"]

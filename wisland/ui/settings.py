@@ -1,0 +1,717 @@
+# -*- coding: utf-8 -*-
+"""设置浮窗：点齿轮弹出，固定在屏幕正中淡入淡出；两级分类导航，iOS 式横向滑动。"""
+from __future__ import annotations
+
+import os
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .anim import Spring, clamp, ease_out
+from .theme import G, W, theme, ui_font
+from .iosicons import draw_icon
+from .widgets import IconButton, Label, PillButton, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
+from .trial_controls import TrialButton, TrialSegmented, TrialSlider, TrialSwitch  # TRIAL_PAGE_01
+
+Qt = QtCore.Qt
+
+THEME_ORDER = ["black", "dark", "light", "rouge", "sky", "fluid", "auto"]
+THEME_LABELS = ["纯黑", "深色", "浅色", "胭脂", "晴空", "流体", "自动"]
+EXPAND_ORDER = ["hover", "always", "never"]
+EXPAND_LABELS = ["长按", "常驻", "长关"]
+STYLE_ORDER = ["snap", "float"]
+STYLE_LABELS = ["吸附", "悬浮"]
+
+# 一级分类：id / 标题 / 图标 / 副标题
+CATEGORIES = [
+    ("appearance", "外观", "sun", "主题 · 展开方式"),
+    ("pages", "页面", "apps", "显示哪些页面"),
+    ("behavior", "行为", "pointer", "细边 · 穿透 · 置顶 · 居中"),
+    ("music", "音乐", "music", "播放列表文件夹"),
+    ("system", "系统", "gear", "配置 · 目录 · 自启"),
+    ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
+    ("test", "测试", "sliders", "液态玻璃控件样张"),  # TRIAL_PAGE_01
+]
+
+
+class Toggle(QtWidgets.QWidget, Themed):
+    """一行开关：左侧文字，右侧拨钮。
+    # HOVER_TRIAL_01: 试片形态——44×26 轨道 + 20px 带阴影 knob，滑动用 ease_out 定时插值（无回弹）。
+    """
+    changed = QtCore.Signal(bool)
+
+    def __init__(self, label: str, on: bool = False, parent=None, width: int = 130):
+        super().__init__(parent)
+        self.label = label
+        self.on = bool(on)
+        self.setFixedSize(width, 28)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hover = 0.0
+        # HOVER_TRIAL_01: 0=关 / 1=开，ease_out 定时插值，不做弹簧回弹
+        self._knob = 1.0 if self.on else 0.0
+        self._anim_from = self._knob
+        self._anim_to = self._knob
+        self._anim_t = 1.0
+        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self.setMouseTracking(True)
+        self._hook_theme()
+
+    def _start_anim(self, to: float):
+        self._anim_from = self._knob
+        self._anim_to = float(to)
+        self._anim_t = 0.0
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def _tick(self):
+        self._anim_t = min(1.0, self._anim_t + 1.0 / 11.0)
+        self._knob = self._anim_from + (self._anim_to - self._anim_from) * ease_out(self._anim_t)
+        if self._anim_t >= 1.0:
+            self._knob = self._anim_to
+            self._timer.stop()
+        repaint_all(self)
+
+    def enterEvent(self, e):
+        self._hover = 1.0
+        repaint_all(self)
+
+    def leaveEvent(self, e):
+        self._hover = 0.0
+        repaint_all(self)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.on = not self.on
+            self._start_anim(1.0 if self.on else 0.0)
+            self.changed.emit(self.on)
+        e.accept()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self._hover > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r, 10, 10)
+        p.setFont(ui_font(12))
+        p.setPen(theme.text(0.9))
+        p.drawText(QtCore.QRectF(r.x() + 10, r.y(), r.width() - 74, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.label)
+        # GLASS_KNOB_D: 完全照测试页 D 版画——平轨单层柔影 + 半透明玻璃拨钮
+        sw = QtCore.QRectF(self.width() - 63, (self.height() - 26) / 2.0, 62, 26)
+        off = QtGui.QColor(255, 255, 255, 26) if theme.dark else QtGui.QColor(0, 0, 0, 24)
+        green = QtGui.QColor(48, 209, 88)
+        t = clamp(self._knob, 0.0, 1.0)
+        rail = QtGui.QColor(
+            round(off.red() + (green.red() - off.red()) * t),
+            round(off.green() + (green.green() - off.green()) * t),
+            round(off.blue() + (green.blue() - off.blue()) * t),
+            round(off.alpha() + (255 - off.alpha()) * t),
+        )
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(rail)
+        p.drawRoundedRect(sw, 13, 13)
+        # 轨道边缘只有一道细暗线，不再挖凹槽、不再加顶部压暗和底部反光
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 52), 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(sw.adjusted(0.6, 0.6, -0.6, -0.6), 12.4, 12.4)
+        p.setPen(Qt.PenStyle.NoPen)
+        margin = 1.5
+        travel = 62.0 - 37.0 - 2.0 * margin
+        tx = sw.x() + margin + travel * t
+        kr = QtCore.QRectF(tx, sw.center().y() - 11.5, 37, 23)
+        krad = 11.5
+        # 投影：和 D 完全同一套两圈递减暗色（外层大而淡、内层小而深）
+        for spread, alpha, drop in ((2.6, 25, 1.1), (1.0, 54, 2.2)):
+            p.setBrush(QtGui.QColor(0, 0, 0, alpha))
+            p.drawRoundedRect(kr.adjusted(-spread, -spread + drop, spread, spread + drop),
+                              krad + spread, krad + spread)
+        # KNOB_LIGHT: 浅色主题面板接近纯白，纯白拨钮会糊掉，主体压到 240 并加深一圈外沿
+        _light = not theme.dark
+        p.setBrush(QtGui.QColor(255, 255, 255, 240 if _light else 205))
+        p.drawRoundedRect(kr, krad, krad)
+        # 斜向提亮：左上亮、右下归零
+        knobs = QtGui.QLinearGradient(kr.left(), kr.top(), kr.right(), kr.bottom())
+        knobs.setColorAt(0.0, QtGui.QColor(255, 255, 255, 64))
+        knobs.setColorAt(0.55, QtGui.QColor(255, 255, 255, 0))
+        p.setBrush(QtGui.QBrush(knobs))
+        p.drawRoundedRect(kr.adjusted(1.0, 1.0, -1.0, -1.0), krad - 1.0, krad - 1.0)
+        # 外圈：深色主题是白光镜边；浅色主题改成一道淡暗边，否则白钮压白底没有轮廓
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 46) if _light else QtGui.QColor(255, 255, 255, 210), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(kr.adjusted(0.6, 0.6, -0.6, -0.6), krad - 0.6, krad - 0.6)
+
+
+class DragHandle(QtWidgets.QWidget):
+    """顶栏拖动条：交给系统窗口管理器拖动，松手即停，不抓鼠标。"""
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            win = self.window()
+            handle = win.windowHandle() if win else None
+            if handle is not None:
+                handle.startSystemMove()
+                win._moved = True
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+
+class CategoryRow(QtWidgets.QWidget, Themed):
+    """一级分类行：图标 + 标题 + 副标题 + 右箭头，整行可点。"""
+    clicked = QtCore.Signal(str)
+
+    def __init__(self, cid: str, title: str, icon_name: str, subtitle: str, parent=None):
+        super().__init__(parent)
+        self.cid = cid
+        self.title = title
+        self.icon_name = icon_name
+        self.subtitle = subtitle
+        self._hover = 0.0
+        self.setFixedHeight(56)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._hook_theme()
+
+    def enterEvent(self, e):
+        self._hover = 1.0
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = 0.0
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit(self.cid)
+        e.accept()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        if self._hover > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10)
+        # 图标圆底
+        ib = QtCore.QRectF(r.x() + 10, r.center().y() - 14, 28, 28)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.fill())
+        p.drawRoundedRect(ib, 9, 9)
+        icon_bg = theme.fill()
+        icon_fg = theme.pill_text()
+        if abs(icon_fg.lightness() - icon_bg.lightness()) < 80:
+            icon_fg = theme.on_fg()
+        if abs(icon_fg.lightness() - icon_bg.lightness()) < 80:
+            icon_fg = QtGui.QColor(20, 20, 24) if icon_bg.lightness() >= 128 else theme.text()
+        draw_icon(p, self.icon_name, ib, icon_fg)
+        # 标题 + 副标题
+        p.setFont(ui_font(13, W.Medium))
+        p.setPen(theme.text(0.95))
+        p.drawText(QtCore.QRectF(ib.right() + 12, r.y() + 8, r.width() - 90, 20),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
+        p.setFont(ui_font(10.5))
+        p.setPen(theme.text(0.5))
+        p.drawText(QtCore.QRectF(ib.right() + 12, r.y() + 28, r.width() - 90, 18),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.subtitle)
+        # 右箭头
+        draw_icon(p, "chevron_right", QtCore.QRectF(r.right() - 30, r.y(), 22, r.height()), theme.text(0.4))
+
+
+class SettingsPanel(QtWidgets.QWidget):
+    """无焦点工具窗：不抢灵动岛的鼠标，固定在屏幕正中，淡入淡出。"""
+
+    def __init__(self, cb: dict):
+        super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.cb = cb
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.setFixedSize(320, 640)  # iPhone 竖长比例，锁死不被内容撑宽
+        self._moved = False
+        self.hide()  # 不让它平时挡在屏幕前或出现在切窗列表里
+        theme.changed.connect(self.update)
+        self._anim = QtCore.QPropertyAnimation(self, b"windowOpacity")
+        self._anim.setEasingCurve(QtCore.QEasingCurve.Type.InOutQuad)
+        self._after = None
+        self._current = None  # 当前二级页 id，None = 一级分类页
+        self._build()
+        # THICK_GLASS: 设置页所有交互控件统一厚玻璃形体（不改全局，主页/控制页不受影响）
+        for _w in self.findChildren(QtWidgets.QWidget):
+            if _w.__class__.__name__ in ("PillButton", "IconButton", "Slider", "Segmented"):
+                _w.thick = True
+            if _w.__class__.__name__ in ("PillButton", "IconButton"):
+                # SMOOTH_HOVER: 设置页按钮不跟着放大，只做亮度过渡（对齐系统按钮的手感）。
+                # 放大要每帧 setGeometry + 整窗重绘，在设置面板里必然掉帧。
+                _w.GROW = 0.0
+        self._page_anim = None
+
+    # ---------- 构造 ----------
+    def _build(self):
+        close = IconButton("", 26, 11, "关闭", vector_icon="close")
+        close.clicked.connect(self.fade_out)
+        self.back_btn = IconButton("", 26, 11, "返回", vector_icon="chevron_left")  # 左箭头
+        self.back_btn.setVisible(False)
+        self.back_btn.clicked.connect(self._go_root)
+        drag = DragHandle()
+        drag.setFixedHeight(30)
+        self.title = Label("设置", 15, W.DemiBold)
+        drag.setLayout(hbox(self.back_btn, (self.title, 1), spacing=6))
+        header = hbox((drag, 1), close, spacing=6)
+        header.setContentsMargins(0, 0, 0, 0)
+
+        self.bridge_label = Label("● Harness 未连接", 12, level=3)
+        self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
+        self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
+
+        # ---- 一级：分类页 ----
+        root_lay = vbox(spacing=8, margins=(16, 4, 16, 14))
+        self.category_rows: dict[str, CategoryRow] = {}
+        for cid, title, icon_name, subtitle in CATEGORIES:
+            row = CategoryRow(cid, title, icon_name, subtitle)
+            row.clicked.connect(self._open_category)
+            root_lay.addWidget(row)
+            self.category_rows[cid] = row
+        self._apply_dev_visibility()
+        root_lay.addStretch(1)
+        self.root_page = QtWidgets.QWidget()
+        self.root_page.setLayout(root_lay)
+
+        # ---- 二级：各分类页 ----
+        self.detail_pages: dict[str, QtWidgets.QWidget] = {}
+        self.detail_pages["appearance"] = self._page_appearance()
+        self.detail_pages["pages"] = self._page_pages()
+        self.detail_pages["behavior"] = self._page_behavior()
+        self.detail_pages["music"] = self._page_music()
+        self.detail_pages["system"] = self._page_system()
+        self.detail_pages["dev"] = self._page_dev()
+        self.detail_pages["test"] = self._page_test()  # TRIAL_PAGE_01
+
+        # 用 QStackedWidget 承载，滑动转场靠窗口位移模拟
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.addWidget(self.root_page)
+        for cid, _, _, _ in CATEGORIES:
+            self.stack.addWidget(self.detail_pages[cid])
+
+        self.setLayout(vbox(header, self.bridge_label, 4, (self.stack, 1),
+                            spacing=5, margins=(16, 14, 16, 14)))
+        self.stack.setCurrentIndex(0)
+
+    def _wrap(self, *items) -> QtWidgets.QWidget:
+        w = QtWidgets.QWidget()
+        w.setLayout(vbox(*items, spacing=10, margins=(4, 4, 4, 4)))
+        return w
+
+    def _page_appearance(self):
+        self.theme_seg = Segmented(THEME_LABELS, height=28, rows=2)
+        self.theme_seg.setMinimumWidth(0)  # 7 项在 320px 窄窗内需收缩，否则「自动」被裁掉
+        cur = self.cb["get_theme"]()
+        self.theme_seg.set_index(THEME_ORDER.index(cur) if cur in THEME_ORDER else THEME_ORDER.index("auto"))
+        self.theme_seg.changed.connect(lambda i: self.cb["theme"](THEME_ORDER[i]))
+        self.expand_seg = Segmented(EXPAND_LABELS, height=28)
+        mode = self.cb["get_expand_mode"]()
+        self.expand_seg.set_index(EXPAND_ORDER.index(mode) if mode in EXPAND_ORDER else 0)
+        self.expand_seg.changed.connect(lambda i: self.cb["expand_mode"](EXPAND_ORDER[i]))
+        self.style_seg = Segmented(STYLE_LABELS, height=28)
+        cur_style = self.cb.get("get_style", lambda: "snap")()
+        self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
+        self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
+        self.corner_slider = Slider(G.SLIDERS, height=34)
+        _corner_now = max(0.0, min(30.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
+        self.corner_slider.set_value(_corner_now / 30.0, animate=False)
+        self.corner_slider.label = f"{round(_corner_now)}px"
+        self.corner_slider.moved.connect(lambda v: self._corner_label(v))
+        self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 30.0))
+        self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 30.0))
+        # 展开宽度：4 格（dev.grid_step*4，当前 80px）为步进
+        self.width_slider = Slider(G.SLIDERS, height=34)
+        _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
+        # WIDTH_MIN_41_CELLS: 下限 41 格（导航按钮放得下）
+        _w_lo = 41.0 * float(self.cb.get("get_grid_step", lambda: 20)() or 20)
+        _w_lo = max(_w_lo, 420.0)
+        _w_hi = 1140.0
+        self._w_lo = _w_lo
+        self._w_hi = _w_hi
+        self.width_slider.set_value((_w_now - _w_lo) / (_w_hi - _w_lo), animate=False)
+        self.width_slider.label = f"{round(_w_now)}px"
+        self.width_slider.moved.connect(lambda v: self._width_label(v))
+        self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
+        self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
+        return self._wrap(Label("主题", 12, level=2), self.theme_seg,
+                          Label("灵动岛样式", 12, level=2), self.style_seg,
+                          Label("展开方式", 12, level=2), self.expand_seg,
+                          Label("圆角", 12, level=2), self.corner_slider,
+                          Label("展开宽度", 12, level=2), self.width_slider, None)
+
+    def _width_label(self, v: float):
+        """宽度滑块显示吸附后的像素值与格数。"""
+        step = float(self.cb.get("get_grid_step", lambda: 20)() or 20)
+        grid = max(4.0, step * 4.0)
+        lo = getattr(self, "_w_lo", 41.0 * step)
+        hi = getattr(self, "_w_hi", 1140.0)
+        w = 660.0 + round(((lo + v * (hi - lo)) - 660.0) / grid) * grid
+        w = max(lo, min(hi, w))
+        cells = round(w / max(1.0, step))
+        self.width_slider.label = f"{round(w)}px · {cells}格"
+        self.width_slider.update()
+
+    def _corner_label(self, v: float):
+        """圆角滑块显示实际像素值（0-30px），不是百分比。"""
+        self.corner_slider.label = f"{round(v * 30)}px"
+        self.corner_slider.update()
+
+    def _page_pages(self):
+        # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿
+        rows = QtWidgets.QVBoxLayout()
+        rows.setSpacing(2)
+        rows.setContentsMargins(0, 0, 0, 0)
+        self.page_toggles: dict[str, Toggle] = {}
+        for key, title in self.cb["get_pages"]():
+            t = Toggle(title, self.cb["is_page_on"](key))
+            t.changed.connect(lambda on, k=key: self.cb["page"](k, on))
+            t.setFixedHeight(28)
+            t.setMinimumWidth(0)
+            t.setMaximumWidth(16777215)
+            t.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                            QtWidgets.QSizePolicy.Policy.Fixed)
+            self.page_toggles[key] = t
+            rows.addWidget(t)
+        box = QtWidgets.QWidget()
+        box.setLayout(rows)
+        return self._wrap(Label("显示页面", 12, level=2), box, None)
+
+    def _page_behavior(self):
+        self.t_edge = Toggle("极简细边", self.cb["get_edge_strip"]())
+        self.t_edge.changed.connect(lambda on: self.cb["edge_strip"](on))
+        self.t_pt = Toggle("可穿透", self.cb["get_passthrough"]())
+        self.t_pt.changed.connect(lambda on: self.cb["passthrough"](on))
+        self.t_cap = Toggle("参与截图", self.cb["get_capture"]())
+        self.t_cap.changed.connect(lambda on: self.cb["capture"](on))
+        self.t_top = Toggle("全局置顶", self.cb["get_always_on_top"]())
+        self.t_top.changed.connect(lambda on: self.cb["always_on_top"](on))
+        self.t_auto = Toggle("开机自启", self.cb["get_autostart"]())
+        self.t_auto.changed.connect(lambda on: self.cb["autostart"](on))
+        self.t_center = Toggle("居中锁定", self.cb["get_center"]())
+        self.t_center.changed.connect(lambda on: self.cb["center"](on))
+        # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿
+        rows = QtWidgets.QVBoxLayout()
+        rows.setSpacing(2)
+        rows.setContentsMargins(0, 0, 0, 0)
+        for t in (self.t_edge, self.t_pt, self.t_cap, self.t_top, self.t_auto, self.t_center):
+            t.setFixedHeight(28)
+            t.setMinimumWidth(0)
+            t.setMaximumWidth(16777215)
+            t.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                            QtWidgets.QSizePolicy.Policy.Fixed)
+            rows.addWidget(t)
+        box = QtWidgets.QWidget()
+        box.setLayout(rows)
+        return self._wrap(Label("交互与显示", 12, level=2), box, None)
+
+    def _page_music(self):
+        self.playlist_btn = PillButton("选择文件夹", height=28)
+        self.playlist_btn.clicked.connect(self._choose_playlist)
+        self.playlist_info = Label("", 11.5, level=3)
+        self._refresh_playlist()
+        row = hbox(self.playlist_btn, (self.playlist_info, 1), spacing=6)
+        return self._wrap(Label("播放列表来源", 12, level=2), row, None)
+
+    def _page_system(self):
+        b_edit = PillButton("编辑配置", height=28)
+        b_edit.clicked.connect(self.cb["edit_config"])
+        b_reload = PillButton("重载配置", height=28)
+        b_reload.clicked.connect(self.cb["reload"])
+        b_data = PillButton("数据目录", height=28)
+        b_data.clicked.connect(self.cb["data_dir"])
+        self.t_remember = Toggle("记忆上次位置", bool(self.cb.get("get_remember_pos", lambda: False)()), width=152)
+        self.t_remember.changed.connect(self._on_remember_pos)
+        self.t_dev = Toggle("开发者模式", bool(self.cb.get("get_dev_enabled", lambda: False)()), width=152)
+        self.t_dev.changed.connect(self._on_dev_toggle)
+        return self._wrap(Label("维护", 12, level=2),
+                          hbox(b_edit, b_reload, b_data, None, spacing=6),
+                          Label("高级", 12, level=2), self.t_remember, self.t_dev, None)
+
+    # ---------- 开发者模式 ----------
+    def _apply_dev_visibility(self):
+        enabled = bool(self.cb.get("get_dev_enabled", lambda: False)())
+        row = getattr(self, "category_rows", {}).get("dev")
+        if row is not None:
+            row.setVisible(enabled)
+
+    def _on_remember_pos(self, on: bool):
+        try:
+            self.cb["remember_pos"](bool(on))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_dev_toggle(self, on: bool):
+        try:
+            self.cb["dev_enabled"](bool(on))
+        except Exception:  # noqa: BLE001
+            pass
+        self._apply_dev_visibility()
+
+    def _page_dev(self):
+        self.dev_info = Label("—", 11, level=2, wrap=True)
+        self.dev_timer = QtCore.QTimer(self)
+        self.dev_timer.setInterval(1000)
+        self.dev_timer.timeout.connect(self._refresh_dev_info)
+        self._refresh_dev_info()
+        self.dev_timer.start()
+        self.t_grid = Toggle("网格系统", bool(self.cb.get("get_grid_on", lambda: False)()))
+        self.t_grid.changed.connect(self._on_grid_toggle)
+        self.grid_spin = QtWidgets.QSpinBox()
+        self.grid_spin.setRange(4, 64)
+        self.grid_spin.setValue(int(self.cb.get("get_grid_step", lambda: 16)()))
+        self.grid_spin.setSuffix(" px")
+        col = theme.text(0.9).name()
+        self.grid_spin.setStyleSheet(
+            "QSpinBox{background:rgba(128,128,128,28);color:" + col +
+            ";border:1px solid rgba(128,128,128,60);border-radius:6px;padding:2px 6px;min-width:64px;}" +
+            "QSpinBox::up-button,QSpinBox::down-button{width:14px;}")
+        self.grid_spin.valueChanged.connect(self.cb["grid_step"])
+        b_log = PillButton("查看日志", height=28)
+        b_log.clicked.connect(self.cb["open_log"])
+        b_edit = PillButton("编辑配置", height=28)
+        b_edit.clicked.connect(self.cb["edit_config"])
+        b_restart = PillButton("重启程序", height=28)
+        b_restart.clicked.connect(self.cb["restart"])
+        return self._wrap(Label("调试信息", 12, level=2), self.dev_info,
+                          Label("界面对齐", 12, level=2),
+                          self.t_grid,
+                          hbox(Label("网格间距", 12, level=2), self.grid_spin, None, spacing=8),
+                          Label("工具", 12, level=2),
+                          hbox(b_log, b_edit, b_restart, None, spacing=6), None)
+
+    # ---------- 测试：液态玻璃控件样张（TRIAL_PAGE_01） ----------
+    def _page_test(self):
+        """照 glisse 试片右栏的形态展示开关 / 滑块 / 分段 / 按钮；只是样张，不接配置。"""
+        hint = Label("样张只看形态，不接任何设置", 11, level=3, wrap=True)
+
+        self._t_sw_a = TrialSwitch(True)
+        self._t_sw_b = TrialSwitch(True, w=68, h=26, knob_w=40.0, knob_h=24.0,
+                                    green="#34c759")
+        self._t_sw_c = TrialSwitch(True, w=56, h=22, knob_w=33.0, knob_h=19.0,
+                                   green="#30d158")
+        self._t_sw_d = TrialSwitch(True, glass_knob=True)
+        row_a = hbox(Label("A 基准", 12, level=2), None, self._t_sw_a, spacing=8)
+        row_b = hbox(Label("B 拉宽", 12, level=2), None, self._t_sw_b, spacing=8)
+        row_c = hbox(Label("C 收小", 12, level=2), None, self._t_sw_c, spacing=8)
+        row_d = hbox(Label("D 玻璃拨钮", 12, level=2), None, self._t_sw_d, spacing=8)
+
+        self._t_slider = TrialSlider(0.55)
+        self._t_val = Label("55%", 11.5, level=3, num=True)
+        self._t_slider.moved.connect(self._on_trial_slider)
+        sl_row = hbox(Label("透明度", 12), (self._t_slider, 1), self._t_val, spacing=8)
+
+        self._t_seg = TrialSegmented(["关", "轻", "中", "重", "极重"])
+        self._t_seg.set_index(2, animate=False)
+        self._t_seg.setMinimumWidth(0)
+
+        btns = hbox(TrialButton("应用这张", TrialButton.FILLED),
+                    TrialButton("重置", TrialButton.SECONDARY), None, spacing=8)
+
+        return self._wrap(Label("液态玻璃试片", 12, level=2), hint,
+                          Label("开关", 12, level=2), row_a, row_b, row_c, row_d,
+                          Label("滑块", 12, level=2), sl_row,
+                          Label("分段", 12, level=2), self._t_seg,
+                          Label("按钮", 12, level=2), btns, None)
+
+    def _on_trial_slider(self, v: float):
+        self._t_val.setText(f"{round(v * 100)}%")
+
+    def _refresh_dev_info(self):
+        try:
+            self.dev_info.setText(str(self.cb.get("get_debug_info", lambda: "—")()))
+        except Exception:  # noqa: BLE001
+            self.dev_info.setText("读取失败")
+
+    def _on_grid_toggle(self, on: bool):
+        try:
+            self.cb["grid_on"](bool(on))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---------- 两级导航 + Apple 式滑入（内置动画，可打断） ----------
+    def _slide_to(self, index: int, direction: int, done=None):
+        """内容从侧边滑入并淡显；窗口纹丝不动。随时可打断，从当前画面值接着动。"""
+        span = max(20.0, self.width() * 0.12)
+        old = getattr(self, "_slide_group", None)
+        cur_x, cur_op = direction * span, 0.0
+        if old is not None:
+            old.stop()
+            opage = getattr(old, "_page", None)
+            oeff = getattr(old, "_eff", None)
+            if opage is not None:
+                px = opage.pos().x()
+                if abs(px) > 0.5 and px * direction > 0:
+                    cur_x = float(px)
+                cur_op = oeff.opacity() if oeff is not None else 1.0
+                opage.setGraphicsEffect(None)
+                opage.move(0, 0)
+        self.stack.setCurrentIndex(index)
+        page = self.stack.widget(index)
+        page.setGraphicsEffect(None)
+        page.move(int(cur_x), 0)
+        eff = QtWidgets.QGraphicsOpacityEffect(page)
+        eff.setOpacity(cur_op)
+        page.setGraphicsEffect(eff)
+        pos = QtCore.QPropertyAnimation(page, b"pos")
+        pos.setDuration(280)
+        pos.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        pos.setStartValue(QtCore.QPoint(int(cur_x), 0))
+        pos.setEndValue(QtCore.QPoint(0, 0))
+        op = QtCore.QPropertyAnimation(eff, b"opacity")
+        op.setDuration(280)
+        op.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        op.setStartValue(cur_op)
+        op.setEndValue(1.0)
+        group = QtCore.QParallelAnimationGroup(self)
+        group.addAnimation(pos)
+        group.addAnimation(op)
+        group._page = page
+        group._eff = eff
+        self._slide_group = group
+        group.finished.connect(lambda: self._slide_finish(page, eff, done))
+        self.update()  # ANIM_GHOST: 动画帧连同顶层窗口重绘
+        group.start()
+
+    def _slide_finish(self, page, eff, done=None):
+        g = getattr(self, "_slide_group", None)
+        if g is not None and getattr(g, "_page", None) is page:
+            page.move(0, 0)
+            page.setGraphicsEffect(None)
+            self._slide_group = None
+        if done is not None:
+            done()
+
+    def _open_category(self, cid: str):
+        titles = {c[0]: c[1] for c in CATEGORIES}
+        ids = [c[0] for c in CATEGORIES]
+        idx = ids.index(cid) + 1
+        self._current = cid
+        self.title.setText(titles[cid])
+        self.back_btn.setVisible(True)
+        self._slide_to(idx, 1)
+
+    def _go_root(self):
+        if self._current is None:
+            return
+        self._current = None
+        self.title.setText("设置")
+        self.back_btn.setVisible(False)
+        self._slide_to(0, -1)
+
+    def set_bridge_status(self, online: bool):
+        if online:
+            self.bridge_label.setText("● Harness 已连接")
+            self.bridge_label.set_color(QtGui.QColor("#55c98a"))
+        else:
+            self.bridge_label.setText("● Harness 未连接")
+            self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
+
+    # ---------- 音乐文件夹 ----------
+    AUDIO_EXTS = (".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".ape")
+
+    def _playlist_dir(self) -> str:
+        return str(self.cb.get("get_playlist_dir", lambda: "")() or "")
+
+    def _audio_count(self, d: str) -> int:
+        try:
+            return sum(1 for n in os.listdir(d)
+                       if n.lower().endswith(self.AUDIO_EXTS)
+                       and os.path.isfile(os.path.join(d, n)))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _refresh_playlist(self):
+        d = self._playlist_dir()
+        if not d:
+            self.playlist_info.setText("未设置")
+            return
+        name = os.path.basename(os.path.normpath(d)) or d
+        self.playlist_info.setText(f"{name} · {self._audio_count(d)} 首")
+
+    def _choose_playlist(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择音乐文件夹", self._playlist_dir())
+        if not d:
+            return
+        self.cb.get("set_playlist_dir", lambda p: None)(d)
+        self._refresh_playlist()
+
+    # ---------- 外观 ----------
+    def paintEvent(self, e):
+        p = painter(self)
+        bg = theme.menu_qss()[0]
+        c = QtGui.QColor(0, 0, 0)
+        try:
+            parts = bg.replace("rgba(", "").replace(")", "").split(",")
+            c = QtGui.QColor(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
+        except Exception:  # noqa: BLE001
+            pass
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QtGui.QPen(theme.rim_top(), 1))
+        p.setBrush(c)
+        p.drawRoundedRect(r, 28, 28)  # iPhone 大圆角
+
+    # ---------- 淡入淡出 ----------
+    def _fade(self, start: float, end: float, ms: int, after=None):
+        self._anim.stop()
+        if self._after is not None:
+            try:
+                self._anim.finished.disconnect(self._after)
+            except RuntimeError:
+                pass
+            self._after = None
+        self._anim.setStartValue(start)
+        self._anim.setEndValue(end)
+        self._anim.setDuration(ms)
+        if after is not None:
+            self._after = after
+            self._anim.finished.connect(after)
+        self._anim.start()
+
+    def fade_out(self):
+        if not self.isVisible():
+            return
+        self._fade(self.windowOpacity(), 0.0, 150, self.hide)
+
+    def toggle(self, anchor=None):
+        """再次点击齿轮时收起；否则弹出/聚焦。"""
+        if self.isVisible() and self.windowOpacity() > 0.99:
+            self.fade_out()
+        else:
+            self.show_below(anchor)
+
+    # ---------- 显示 ----------
+    def show_below(self, anchor=None):
+        """默认贴屏幕右下角淡入；开启「记忆上次位置」后沿用上次拖动的位置。"""
+        if self.isVisible() and self.windowOpacity() > 0.99:
+            self.raise_()
+            return
+        remember = False
+        try:
+            remember = bool(self.cb["get_remember_pos"]())
+        except Exception:  # noqa: BLE001
+            remember = False
+        if (not remember) or (not self._moved):
+            scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()
+            avail = scr.availableGeometry()
+            margin = 20  # 到屏幕边缘留 1 格（dev.grid_step）
+            self.move(avail.x() + avail.width() - self.width() - margin,
+                      avail.y() + avail.height() - self.height() - margin)
+        else:
+            scr = (QtGui.QGuiApplication.screenAt(self.geometry().center())
+                   or QtGui.QGuiApplication.primaryScreen())
+            avail = scr.availableGeometry()
+            x = min(max(self.x(), avail.x()), avail.x() + avail.width() - self.width())
+            y = min(max(self.y(), avail.y()), avail.y() + avail.height() - self.height())
+            self.move(x, y)
+        self.setWindowOpacity(0.0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._fade(0.0, 1.0, 180)
