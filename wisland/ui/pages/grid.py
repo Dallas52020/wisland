@@ -6,6 +6,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ...core.config import cfg
 from ..theme import G, W, icon_font, theme, ui_font
+from ..containers import button_path, capsule_path, card_path
 from ..widgets import Hoverable, hbox, painter, vbox
 from .base import Page
 
@@ -36,8 +37,14 @@ class GridTile(Hoverable):
         p.translate(-r.center())
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.hover() if self._hover.x > 0.01 else theme.card())
-        rad = min(r.width(), r.height()) * 0.22
-        p.drawRoundedRect(r, rad, rad)
+        # CONTAINER_SHAPE: 按钮=正圆 3×3，胶囊=横向半圆端 3×7，卡片=G2 圆角 7×7
+        cols, rows = self.units
+        if cols == 3 and rows == 3:
+            p.drawPath(button_path(r))
+        elif cols == 7 and rows == 3:
+            p.drawPath(capsule_path(r))
+        else:
+            p.drawPath(card_path(r))
         small = self.units[1] <= 3
         px = 20 if small else 34
         p.setFont(icon_font(px))
@@ -74,9 +81,9 @@ class GridPage(Page):
         caps = [(G.PULSE, "状态"), (G.CHAT, "对话"), (G.SNIP, "截图"), (G.BOLT, "快捷")]
         cards = [(G.HOME, "主页"), (G.STOCK, "行情"), (G.CLOUD, "天气"), (G.GEAR, "设置")]
 
-        row1 = hbox(*[self._tile(g, "", (3, 3), "圆点 3×3") for g in dots], spacing=step)
-        row2 = hbox(*[self._tile(g, t, (7, 3), "胶囊 7×3") for g, t in caps], spacing=step)
-        row3 = hbox(*[self._tile(g, t, (7, 7), "卡片 7×7") for g, t in cards], spacing=step)
+        row1 = hbox(*[self._tile(g, "", (3, 3), "按钮 3×3（正圆）") for g in dots], spacing=step)
+        row2 = hbox(*[self._tile(g, t, (7, 3), "胶囊 3×7（横向）") for g, t in caps], spacing=step)
+        row3 = hbox(*[self._tile(g, t, (7, 7), "卡片 7×7（G2 圆角）") for g, t in cards], spacing=step)
 
         # 三行之间严格 1 格；左右/上下留白由 _snap_grid 按真实起点算成整数格
         # TOP4: 顶部留白交给 island 统一内缩（4 格），这里顶部写 0

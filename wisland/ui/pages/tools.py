@@ -2,6 +2,7 @@
 """剪贴板历史与日语翻译。"""
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -9,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
-from ..widgets import (Segmented, Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, TextEdit,
+from ..widgets import (Segmented, Hoverable, IconButton, Label, LargeCard, LineEdit, PillButton, ScrollArea, TextEdit,
                        frosted_card, glass_surface, hbox, painter,
                        vbox)
 from .base import Page
@@ -28,9 +29,9 @@ class ClipRow(Hoverable):
         self.flash = 0.0
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
-        # CLIP_ROW_18_FIX: 卡片固定 18 格见方（360x360 @ step20），_st 必须现取
+        # CLIP_ROW_18x7: 卡片宽 18 格、高 7 格（360x140 @ step20）
         _st = self._step()
-        self.setFixedSize(_st * 18, _st * 18)
+        self.setFixedSize(_st * 18, _st * 7)
 
     def _step(self) -> int:
         try:
@@ -181,8 +182,11 @@ class ClipboardPage(Page):
         return max(4, min(64, _v))
 
     def _page_h(self) -> int:
-        # 34 = 顶部「清空」按钮行 28 + 间距 6
-        return self._step() * 18 + self._step() * 2 + 34
+        # CLIP_2ROWS: 刚好装下两行卡片（2 列 × 2 行 = 4 个）：两行卡片 + 1 格行间距
+        st = self._step()
+        cards_2rows = st * 7 * 2 + st
+        grid_pad = (st - 6) + st      # 网格容器上下边距，与 ContentsMargins 一致
+        return cards_2rows + grid_pad + st * 2
 
     def _changed(self):
         self._dirty = True
@@ -544,6 +548,9 @@ class WordRow(Hoverable):
 
 class WordbookView(QtWidgets.QWidget):
     """单词本：搜索 / 查新词、同步到 Anki、导出 .apkg、自动同步开关。"""
+    WORDBOOK_MAX_ROWS = 5     # WORDBOOK_FIT: 列表最多直接展示 5 行，超出在列表内滚动
+    height_changed = QtCore.Signal()
+
     def __init__(self, ctx, lookup_cb, parent=None):
         # WORDBOOK_SEARCH_2CELL # WORDBOOK_MARGIN_OFF: 单词本搜索框 2 格高，左右各留 1 格
 
@@ -567,12 +574,15 @@ class WordbookView(QtWidgets.QWidget):
         self.list.setContentsMargins(0, 0, 4, 0)
         self.list.setSpacing(6)
         _st = self._step()
+        # WORDBOOK_GRID_ALIGN: spacing=0 + 显式 1 格间隔，保证搜索栏/按钮行/列表都压网格线
         self.setLayout(vbox(hbox((self.search, 1), spacing=6),
-                            _st - 8,  # WORDBOOK_BTN_GLASS: 与搜索栏保留 1 格（vbox spacing=8 会叠加）
+                            _st,  # WORDBOOK_BTN_GLASS: 与搜索栏保留 1 格
                             hbox(self.sync_btn, self.export_btn, self.auto_btn, None, self.count, spacing=_st),
-                            (self.sc, 1), spacing=8))  # WORDBOOK_SEARCH_2CELL # WORDBOOK_BTN_GLASS
+                            _st,
+                            (self.sc, 1), spacing=0))  # WORDBOOK_SEARCH_2CELL # WORDBOOK_BTN_GLASS
         ctx.learn.changed.connect(self._changed)
         self._dirty = True
+        self._n = 0
         self._auto_label()
 
     def _step(self) -> int:  # WORDBOOK_SEARCH_2CELL
@@ -621,6 +631,18 @@ class WordbookView(QtWidgets.QWidget):
         self.list.addStretch(1)
         n_new = sum(1 for c in self.ctx.learn.cards() if c.exported < 2)
         self.count.setText(f"{len(cards)} 个词 · 待同步 {n_new}")
+        if len(cards) != self._n:
+            self._n = len(cards)
+            self.height_changed.emit()
+
+    def natural_height(self) -> int:
+        """WORDBOOK_FIT: 按当前词条数算内容高度（最多展示 WORDBOOK_MAX_ROWS 行）。"""
+        st = self._step()
+        rows = min(self._n, self.WORDBOOK_MAX_ROWS)
+        rows = max(1, rows)
+        list_h = rows * 50 + max(0, rows - 1) * 6
+        fixed = st * 2 + st + st * 2 + st
+        return fixed + list_h
 
     def _sync(self):
         ids = self.ctx.learn.unsynced_ids()
@@ -681,7 +703,8 @@ class TranslatePage(Page):
         clipb.clicked.connect(lambda: ctx.actions.translate_clipboard(show_page=True))
         self.copy = IconButton(G.COPY, 30, 13, "复制译文")
         self.copy.clicked.connect(self._copy)
-        self.out_card = Card(radius=48)
+        self.out_card = LargeCard()  # TRANS_CARD_INDEP: 翻译页大卡片独立绘制（平面圆角矩形 20px）
+        self.out_card.setFixedHeight(_st * 7)  # TRANS_CARD_7CELLS: 大卡片高 7 格（默认 140px）
         self.out = QtWidgets.QLabel()
         self.out.setWordWrap(True)
         self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -696,8 +719,9 @@ class TranslatePage(Page):
         self.out_card.setLayout(vbox(hbox(self.state, None, self.copy),
                                      (sc, 1), spacing=2, margins=(14, 6, 8, 10)))
         text_w = QtWidgets.QWidget()
-        text_w.setLayout(vbox(self.input, hbox(go, _st, clipb, None, spacing=0), (self.out_card, 1),
+        text_w.setLayout(vbox(self.input, hbox(go, _st, clipb, None, spacing=0), self.out_card, None,
                              spacing=_st, margins=(0, 0, 0, 0)))
+        self.text_w = text_w
 
         # 实时字幕（移植自译声：系统声音 → 日语识别 → 翻译）
         # TRANS_LIVE_BTN: 实时字幕「开始聆听」按钮 2×5 格液态玻璃
@@ -711,16 +735,19 @@ class TranslatePage(Page):
         self.view.hint = "播放日语视频后点「开始聆听」" + (
             "" if ctx.live.available()[0] else "\n（第一次使用会先自动下载约 630MB 的识别模型）")
         clear.clicked.connect(self.view.clear)
-        live_card = Card(radius=48)
+        live_card = LargeCard()  # TRANS_CARD_INDEP: 实时字幕大卡片独立绘制
+        live_card.setFixedHeight(_st * 7)  # TRANS_CARD_7CELLS: 大卡片高 7 格（默认 140px）
         live_card.setLayout(vbox((self.view, 1), margins=(10, 8, 10, 8)))
         live_w = QtWidgets.QWidget()
         # LIVE_GAP_1CELL: 按钮行与字幕卡片之间保留 1 格（vbox spacing=8 会叠加，故插 _st - 8）
         live_w.setLayout(vbox(hbox(self.live_btn, self.level, self.live_status, None, clear, spacing=8)
-                               , self._step() - 8, (live_card, 1), spacing=8))
+                               , self._step() - 8, live_card, None, spacing=8))
+        self.live_w = live_w
 
         # 查词与单词本（Anki）
         from ..lookup import LookupPopup
         self.popup = LookupPopup(ctx.learn)
+        self.live_card = live_card
         self.view.tokens_fn = ctx.learn.tokens
         self.view.word_clicked.connect(self._word_clicked)
         self.book = WordbookView(ctx, self.lookup)
@@ -732,9 +759,12 @@ class TranslatePage(Page):
         self.modes.addWidget(text_w)
         self.modes.addWidget(live_w)
         self.modes.addWidget(self.book)
-        self.mode.changed.connect(self.modes.setCurrentIndex)
-        self.setLayout(vbox(hbox(self.mode, None), (self.modes, 1), spacing=_st,
+        self.mode.changed.connect(self._on_mode)
+        self.book.height_changed.connect(self._sync_height)
+        # TRANS_GRID_ALIGN: 模式区固定高度顶对齐，多余高度全部留给末尾拉伸，避免布局把内容向下挤偏
+        self.setLayout(vbox(hbox(self.mode, None), self.modes, None, spacing=_st,
                             margins=(max(0, _st - 12), 0, max(0, _st - 12), 0)))  # TRANS_MODE_2CELL
+        self._sync_height()  # TRANS_PAGE_FIT: 页面高度跟随当前模式内容
 
         lv = ctx.live
         lv.segment.connect(self.view.on_segment)
@@ -758,6 +788,32 @@ class TranslatePage(Page):
         self.clear_btn.hide()
         self.input.textChanged.connect(self._sync_clear)
         self.input.installEventFilter(self)
+
+    def _on_mode(self, i: int):
+        self.modes.setCurrentIndex(i)
+        if i == 2 and self.book._dirty:
+            self.book.refresh()
+        self._sync_height()
+
+    def _sync_height(self):
+        """TRANS_PAGE_FIT: 页面高度随当前模式内容变化（文本 / 实时字幕 / 单词本各自按内容定高）。"""
+        st = self._step()
+        i = self.modes.currentIndex()
+        if i == 0:
+            ch = self.text_w.layout().minimumSize().height()
+        elif i == 1:
+            ch = self.live_w.layout().minimumSize().height()
+        else:
+            ch = self.book.natural_height()
+        self.modes.setFixedHeight(ch)
+        total = st * 2 + st + ch
+        self.set_height(st * math.ceil(total / st - 1e-6))
+
+    def on_show(self):
+        super().on_show()
+        if self.mode.index == 2 and self.book._dirty:
+            self.book.refresh()
+        self._sync_height()
 
     def lookup(self, word: str, ctx: dict):
         if not word:

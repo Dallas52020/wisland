@@ -43,8 +43,28 @@ class Page(QtWidgets.QWidget):
         for w in self.findChildren(QtWidgets.QWidget):
             if w is self or not w.isVisible():
                 continue
+            # CONTENT_FIT_SCROLL: 滚动区内部内容不直接决定页高（只算滚动区自身可见高度）
+            par = w.parentWidget()
+            skip = False
+            while par is not None and par is not self:
+                if isinstance(par, QtWidgets.QAbstractScrollArea):
+                    skip = True
+                    break
+                par = par.parentWidget()
+            if skip:
+                continue
             pos = w.mapTo(self, QtCore.QPoint(0, 0))
             bottom = max(bottom, pos.y() + w.height())
+        # CONTENT_FIT_SCROLL: 仅在页面被临时压缩（当前控件高度 < 布局最小需求）时用它兜底，
+        # 避免内容展开时量到压缩后的错误高度；未压缩时仍按子控件实际底边算，避免边距造成虚高。
+        lay = self.layout()
+        if lay is not None:
+            try:
+                min_h = int(lay.minimumSize().height())
+                if self.size().height() < min_h:
+                    bottom = max(bottom, min_h)
+            except Exception:  # noqa: BLE001
+                pass
         if bottom <= 0:
             return self.height
         pad = max(0, int(self.fit_pad))

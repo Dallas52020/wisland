@@ -334,6 +334,8 @@ class SettingsPanel(QtWidgets.QWidget):
             self.stack.addWidget(self.detail_pages[cid])
         self._card_idx = self.stack.addWidget(self._page_card())  # CARD_SETTINGS_SUBPAGE
         self._ap_page_idx = self.stack.addWidget(self._page_appearance_page())  # APPEARANCE_PAGES_SUBPAGE
+        self._button_idx = self.stack.addWidget(self._page_button_container())  # CONTAINER_BUTTON_SUBPAGE
+        self._capsule_idx = self.stack.addWidget(self._page_capsule_container())  # CONTAINER_CAPSULE_SUBPAGE
 
         self.setLayout(vbox(header, self.bridge_label, 4, (self.stack, 1),
                             spacing=5, margins=(16, 14, 16, 14)))
@@ -372,15 +374,22 @@ class SettingsPanel(QtWidgets.QWidget):
         self.width_slider.moved.connect(lambda v: self._width_label(v))
         self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
         self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
-        self.card_entry = CategoryRow("__card__", "卡片", "card", "圆角、压暗、高光、镜边、亮度")
+        # CONTAINER_ENTRIES: 按钮 / 胶囊 / 卡片 三种容器入口（小 → 中 → 大），以及页面入口
+        self.button_entry = CategoryRow("__button__", "按钮", "button", "3×3 格 · 正圆")
+        self.button_entry.clicked.connect(lambda _cid: self._open_button_settings())
+        self.capsule_entry = CategoryRow("__capsule__", "胶囊", "capsule", "3×7 格 · 横向胶囊")
+        self.capsule_entry.clicked.connect(lambda _cid: self._open_capsule_settings())
+        self.card_entry = CategoryRow("__card__", "卡片", "card", "7×7 格 · G2 圆角 · 光效")
         self.card_entry.clicked.connect(lambda _cid: self._open_card_settings())
         self.page_entry = CategoryRow("__pages__", "页面", "apps", "圆角与页面功能")
         self.page_entry.clicked.connect(lambda _cid: self._open_appearance_pages())
-        return self._wrap(Label("主题", 12, level=2), self.theme_seg,
+        page = self._wrap(Label("主题", 12, level=2), self.theme_seg,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
                           Label("展开宽度", 12, level=2), self.width_slider,
+                          self.button_entry, self.capsule_entry,
                           self.card_entry, self.page_entry, None)
+        return self._scroll_wrap(page)
 
     def _ui_slider(self, key: str, lo: float, hi: float, default: float, fmt, tip: str = ""):
         """CARD_TUNE_SLIDERS: 通用参数滑块：拖动实时预览，松手保存到 ui.<key>。"""
@@ -598,6 +607,24 @@ class SettingsPanel(QtWidgets.QWidget):
         box = QtWidgets.QWidget()
         box.setLayout(rows)
         return self._wrap(Label("显示页面", 12, level=2), box, None)
+
+    def _page_button_container(self):
+        """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器，3×3 正圆）。"""
+        from .containers import button_size
+        size = button_size()
+        hint = Label(f"按钮 · 正圆 · 3×3 格（{size}×{size}px）· 任何情况下不形变", 12, level=2,
+                     align=Qt.AlignmentFlag.AlignCenter, wrap=True)
+        more = Label("更多按钮设置 · 敬请期待", 11.5, level=3, align=Qt.AlignmentFlag.AlignCenter)
+        return self._wrap(hint, more, None)
+
+    def _page_capsule_container(self):
+        """CONTAINER_CAPSULE_SUBPAGE: 外观 → 胶囊（中等容器，3×7 横向半圆端）。"""
+        from .containers import capsule_size
+        w, h = capsule_size()
+        hint = Label(f"胶囊 · 横向胶囊（左右半圆）· 3×7 格（{w}×{h}px）", 12, level=2,
+                     align=Qt.AlignmentFlag.AlignCenter, wrap=True)
+        more = Label("更多胶囊设置 · 敬请期待", 11.5, level=3, align=Qt.AlignmentFlag.AlignCenter)
+        return self._wrap(hint, more, None)
 
     def _page_appearance_page(self):
         """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（圆角调节 + 后续页面相关新功能）。"""
@@ -818,6 +845,18 @@ class SettingsPanel(QtWidgets.QWidget):
         self.dev_timer.start()
         self.t_grid = Toggle("网格系统", bool(self.cb.get("get_grid_on", lambda: False)()))
         self.t_grid.changed.connect(self._on_grid_toggle)
+        self.t_grid.setFixedHeight(28)
+        self.t_grid.setMinimumWidth(0)
+        self.t_grid.setMaximumWidth(16777215)
+        self.t_grid.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                  QtWidgets.QSizePolicy.Policy.Fixed)
+        self.t_pet_border = Toggle("形象占位边框", bool(self.cb.get("get_pet_border", lambda: True)()))
+        self.t_pet_border.changed.connect(lambda on: self.cb.get("pet_border", lambda _: None)(bool(on)))
+        self.t_pet_border.setFixedHeight(28)
+        self.t_pet_border.setMinimumWidth(0)
+        self.t_pet_border.setMaximumWidth(16777215)
+        self.t_pet_border.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                        QtWidgets.QSizePolicy.Policy.Fixed)
         self.grid_spin = QtWidgets.QSpinBox()
         self.grid_spin.setRange(4, 64)
         self.grid_spin.setValue(int(self.cb.get("get_grid_step", lambda: 16)()))
@@ -837,6 +876,7 @@ class SettingsPanel(QtWidgets.QWidget):
         return self._wrap(Label("调试信息", 12, level=2), self.dev_info,
                           Label("界面对齐", 12, level=2),
                           self.t_grid,
+                          self.t_pet_border,
                           hbox(Label("网格间距", 12, level=2), self.grid_spin, None, spacing=8),
                           Label("工具", 12, level=2),
                           hbox(b_log, b_edit, b_restart, None, spacing=6), None)
@@ -955,6 +995,22 @@ class SettingsPanel(QtWidgets.QWidget):
         if cid == "update" and not getattr(self, "_update_checked", False):
             QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
 
+    def _open_button_settings(self):
+        """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器）子页。"""
+        self._sub = "button"
+        self._current = "appearance"
+        self.title.setText("按钮")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._button_idx, 1)
+
+    def _open_capsule_settings(self):
+        """CONTAINER_CAPSULE_SUBPAGE: 外观 → 胶囊（中等容器）子页。"""
+        self._sub = "capsule"
+        self._current = "appearance"
+        self.title.setText("胶囊")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._capsule_idx, 1)
+
     def _open_card_settings(self):
         """CARD_SETTINGS_SUBPAGE: 外观 → 卡片 子页。"""
         self._sub = "card"
@@ -972,7 +1028,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self._slide_to(self._ap_page_idx, 1)
 
     def _go_root(self):
-        if self._sub in ("card", "page"):
+        if self._sub in ("card", "page", "button", "capsule"):
             self._sub = None
             self._current = "appearance"
             self.title.setText("外观")

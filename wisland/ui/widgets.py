@@ -1020,6 +1020,25 @@ class Card(QtWidgets.QFrame, Themed):
         frosted_card(p, QtCore.QRectF(self.rect()), self.radius)
 
 
+class LargeCard(Card):
+    """LARGE_CARD_INDEP: 更大卡片（独立设计）——纯平面圆角矩形，四角均匀、固定半径 20px。
+
+    不读取 设置 → 外观 → 卡片 的 ui.card_* 参数，也不受「液态玻璃效果」开关影响；
+    只随主题深浅取固定平面底色。用于控制页 VPN 大卡、翻译页大卡等尺寸单独定义的更大卡片。
+    """
+    RADIUS = 20.0
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        rad = max(0.0, min(self.RADIUS, min(r.width(), r.height()) / 2.0))
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(r, rad, rad)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.card(1.6))
+        p.drawPath(path)
+
+
 class ScrollArea(QtWidgets.QScrollArea):
     """透明滚动区，细滚动条。"""
     def __init__(self, parent=None):
@@ -1114,13 +1133,20 @@ class LineEdit(QtWidgets.QLineEdit):
         self.setPlaceholderText(placeholder)
         self.setProperty("wants_focus", True)
         self.setFixedHeight(32)
+        self.radius = 16
         self.setFont(ui_font(13))
         theme.changed.connect(self._style)
         self._style()
 
+    def set_radius(self, r: float):
+        """可调圆角：胶囊输入框传 height/2 使左右为半圆。"""
+        self.radius = max(0.0, float(r))
+        self._style()
+
     def _style(self):
+        rad = getattr(self, "radius", 16)
         self.setStyleSheet(
-            f"QLineEdit{{background:{theme.qss_color(theme.card())};border:none;border-radius:16px;"
+            f"QLineEdit{{background:{theme.qss_color(theme.card())};border:none;border-radius:{rad:g}px;"
             f"padding:0 14px;color:{theme.qss_color(theme.text())};"
             f"selection-background-color:rgba(79,140,255,120)}}")
         pal = self.palette()
@@ -1150,8 +1176,9 @@ class TextEdit(QtWidgets.QPlainTextEdit):
         self._style()
 
     def _style(self):
+        # TRANS_CARD_COLOR: 底色与圆角和 LargeCard 统一（theme.card(1.6) / 20px）
         self.setStyleSheet(
-            f"QPlainTextEdit{{background:{theme.qss_color(theme.card())};border:none;border-radius:16px;"
+            f"QPlainTextEdit{{background:{theme.qss_color(theme.card(1.6))};border:none;border-radius:{int(LargeCard.RADIUS)}px;"
             f"padding:{self._pad[0]}px {self._pad[1]}px;color:{theme.qss_color(theme.text())};"
             f"selection-background-color:rgba(79,140,255,120)}}"
             "QScrollBar:vertical{width:0}")

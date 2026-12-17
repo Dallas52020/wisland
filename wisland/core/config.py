@@ -42,7 +42,8 @@ DEFAULTS: dict = {
     "dev": {
         "enabled": False,           # 开发者模式：打开后设置里出现「开发者」分类
         "grid_on": False,           # 网格系统：叠在展开内容上，用于 UI 对齐
-        "grid_step": 16,            # 网格间距（px）
+        "grid_step": 20,            # 网格间距（px），1 格 = 1 个网格单位；容器尺寸按此换算
+        "pet_border": True,         # PET_BORDER: 主页形象占位边框（开发者设置里开关）
     },
     "settings": {
         "remember_pos": False,      # 记忆上次位置：关闭时每次贴屏幕右下角弹出

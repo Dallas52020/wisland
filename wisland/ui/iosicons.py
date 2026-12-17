@@ -124,6 +124,18 @@ def _update(p: QtGui.QPainter) -> None:
     p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + tx * ln - nx * ln * 0.85, y + ty * ln - ny * ln * 0.85))
 
 
+def _button(p: QtGui.QPainter) -> None:
+    p.drawRoundedRect(QtCore.QRectF(4.5, 7.5, 15.0, 9.0), 3.0, 3.0)
+    _line(p, 9.0, 12.0, 15.0, 12.0)
+
+
+def _capsule(p: QtGui.QPainter) -> None:
+    p.drawRoundedRect(QtCore.QRectF(2.8, 7.5, 18.4, 9.0), 4.5, 4.5)
+    p.drawEllipse(QtCore.QPointF(8.0, 12.0), 0.9, 0.9)
+    p.drawEllipse(QtCore.QPointF(12.0, 12.0), 0.9, 0.9)
+    p.drawEllipse(QtCore.QPointF(16.0, 12.0), 0.9, 0.9)
+
+
 def _chevron_right(p: QtGui.QPainter) -> None:
     path = QtGui.QPainterPath(QtCore.QPointF(9.0, 5.0))
     path.lineTo(16.0, 12.0)
@@ -152,6 +164,8 @@ ICONS = {
     "cpu": _cpu,
     "sliders": _sliders,
     "card": _card,
+    "button": _button,
+    "capsule": _capsule,
     "info": _info,
     "update": _update,
     "chevron_right": _chevron_right,

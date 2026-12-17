@@ -206,7 +206,7 @@ def main():
             return 0.0
 
     island = Island(pages, peak_fn=peak)
-    island.set_grid(bool(cfg.get("dev.grid_on", False)), int(cfg.get("dev.grid_step", 16)))
+    island.set_grid(bool(cfg.get("dev.grid_on", False)), int(cfg.get("dev.grid_step", 20)))
     ctx.island = island
     harness = HarnessBridge(parent=app)
     compact = island.compact
@@ -572,9 +572,12 @@ def main():
         "open_log": lambda: os.startfile(str(DATA_DIR / "wisland.log")),
         "restart": restart_app,
         "get_grid_on": lambda: bool(cfg.get("dev.grid_on", False)),
+        "get_pet_border": lambda: bool(cfg.get("dev.pet_border", True)),
+        "pet_border": lambda on: (cfg.set("dev.pet_border", bool(on)),
+                                  P["home"].pet.update(), island.update()),
         "grid_on": lambda on: (cfg.set("dev.grid_on", bool(on)),
-                               island.set_grid(bool(on), int(cfg.get("dev.grid_step", 16)))),
-        "get_grid_step": lambda: int(cfg.get("dev.grid_step", 16)),
+                               island.set_grid(bool(on), int(cfg.get("dev.grid_step", 20)))),
+        "get_grid_step": lambda: int(cfg.get("dev.grid_step", 20)),
         "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
                                 island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),
     })

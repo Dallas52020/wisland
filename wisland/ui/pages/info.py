@@ -200,6 +200,7 @@ class StocksPage(Page):
         self.list.picked.connect(self._pick)
         self.list.menu_requested.connect(self._row_menu)
         sc = ScrollArea()
+        self.sc = sc  # CONTENT_FIT_SCROLL: 列表高度随行数伸缩
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 4, 0)
         lay.addWidget(self.list)
@@ -214,15 +215,18 @@ class StocksPage(Page):
         self.cards_row = hbox(_cl[0], self._grid_step(), _cl[1], self._grid_step(), _cl[2], None, spacing=0)
         self.seg.hide()
         self.seg.setParent(self)  # STRAY_TOPLEVEL: 已被三张市场卡片取代，挂回页面避免成为无主顶层窗口
+        # CONTENT_FIT_SCROLL: 滚动区不再拉伸占满，页面高度由内容决定
         self.setLayout(vbox(self.cards_row,
                             hbox(None, self.add_edit, self.status, self.add_btn, spacing=6),
-                            self.detail, self.err, (sc, 1), spacing=8))
+                            self.detail, self.err, self.sc, None, spacing=8))
+        self._fit_list()
 
     def _market(self, i):
         self.market = MARKETS[i][0]
         self.detail.hide()
         self.list.sel = None
         self._render()
+        self.schedule_fit()
     def _select(self, key: str):
         i = [k for k, _ in MARKETS].index(key)
         self.seg.set_index(i)
@@ -257,12 +261,22 @@ class StocksPage(Page):
         lay.setContentsMargins(want_x, want_y, m.right(), m.bottom())
         QtWidgets.QApplication.processEvents()
 
+    def _fit_list(self):
+        """CONTENT_FIT_SCROLL: 列表区高度按行数计算（上限约 8 行，超出在列表内滚动）。"""
+        step = self._grid_step()
+        rows_h = max(40, len(self.list.rows) * StockList.ROW)
+        cap = step * 14
+        h = min(rows_h, cap)
+        if self.sc.height() != h:
+            self.sc.setFixedHeight(h)
+
     def _pick(self, s):
         self.d_name.setText(s.get("name") or s.get("code"))
         pct = s.get("pct")
         self.d_price.setText(f"{s.get('price') or '--'}   {pct:+.2f}%" if pct is not None else "--")
         self.d_price.set_color(_pct_color(pct))
         self.detail.show()
+        self.schedule_fit()
         code = s.get("code")
         prev = s.get("prev_close")
         self.ctx.stocks.minute(code, lambda pts, prev=prev: self._minute(code, pts, prev))
@@ -275,11 +289,13 @@ class StocksPage(Page):
         self.add_edit.show()
         self.want_focus()
         self.add_edit.setFocus()
+        self.schedule_fit()
 
     def _end_add(self):
         self.add_edit.hide()
         self.add_btn.show()
         self.status.show()
+        self.schedule_fit()
         if self.island is not None:
             self.island.release_focus()
 
@@ -354,6 +370,8 @@ class StocksPage(Page):
         else:
             self.err.hide()
         self.list.set_rows(rows)
+        self._fit_list()
+        self.schedule_fit()
         # STOCK_CARDS_3x7: 同步三张卡片摘要
         markets = d.get("markets") or {}
         for k, c in getattr(self, "cards", {}).items():

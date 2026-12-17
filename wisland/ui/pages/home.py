@@ -14,6 +14,7 @@ from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed, fmt_time,
                        frosted_card, glass_surface, hbox,
                        painter, rounded_pixmap, vbox)
+from ..containers import button_path, button_size, card_size, grid_step
 from .base import Page
 
 Qt = QtCore.Qt
@@ -330,12 +331,17 @@ class MediaCard(Card):
 
 # ======================================================================== 快捷操作 / 启动器
 class Action(Hoverable):
+    """CONTAINER_SHAPE: 按钮容器——永远 3×3 正圆，不随挤压或其它按钮形变。"""
     def __init__(self, glyph: str, title: str, parent=None):
         super().__init__(parent)
         self.glyph = glyph
         self.title = title
         self.on = False
-        self.setFixedHeight(58)
+        self.set_size(button_size())
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
+
+    def set_size(self, px: int):
+        self.setFixedSize(px, px)
 
     def set_on(self, on: bool, glyph: str | None = None, title: str | None = None):
         self.on = on
@@ -347,24 +353,31 @@ class Action(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        r = QtCore.QRectF(self.rect())
+        path = button_path(r)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.active_pill() if self.on else theme.card())
+        p.drawPath(path)
+        if self._hover.x > 0.01 and not self.on:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setBrush(c)
+            p.drawPath(path)
         sc = self.press_scale()
+        p.save()
         p.translate(r.center())
         p.scale(sc, sc)
         p.translate(-r.center())
-        if self._hover.x > 0.01:
-            c = theme.hover()
-            c.setAlphaF(c.alphaF() * self._hover.x)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(c)
-            p.drawRoundedRect(r, 16, 16)
         col = theme.on_color() if self.on else theme.text(0.9)
-        p.setFont(icon_font(18))
+        p.setFont(icon_font(17))
         p.setPen(col)
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 6, r.width(), 26), Qt.AlignmentFlag.AlignCenter, self.glyph)
-        p.setFont(ui_font(11.5, W.DemiBold if self.on else W.Medium))
+        p.drawText(QtCore.QRectF(r.x(), r.y() + r.height() * 0.14, r.width(), r.height() * 0.38),
+                   Qt.AlignmentFlag.AlignCenter, self.glyph)
+        p.setFont(ui_font(10, W.DemiBold if self.on else W.Medium))
         p.setPen(theme.on_color() if self.on else theme.text2())
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 32, r.width(), 18), Qt.AlignmentFlag.AlignCenter, self.title)
+        p.drawText(QtCore.QRectF(r.x(), r.y() + r.height() * 0.56, r.width(), r.height() * 0.24),
+                   Qt.AlignmentFlag.AlignCenter, self.title)
+        p.restore()
 
 
 _icon_provider = None
@@ -415,9 +428,14 @@ class LaunchIcon(Hoverable):
             resolve_appx(icon_spec, self._set_icon)
         else:
             self.pm = file_icon(expand(icon_spec) or self.path)
-        self.setFixedSize(44, 44)
+        self.set_size(button_size())  # CONTAINER_SHAPE: 图标容器是按钮，始终 3×3 格（默认 60×60）
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
         self.setToolTip(item.get("name", os.path.basename(self.path)))
         self.clicked.connect(self.run)
+
+    def set_size(self, px: int):
+        """CONTAINER_SHAPE: 启动按钮同样 3×3 正圆。"""
+        self.setFixedSize(px, px)
 
     def _set_icon(self, path):
         self.pm = file_icon(path)
@@ -434,24 +452,67 @@ class LaunchIcon(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        s = self.press_scale() * (1 + 0.06 * self._hover.x)
-        p.translate(r.center())
-        p.scale(s, s)
-        p.translate(-r.center())
+        r = QtCore.QRectF(self.rect())
+        path = button_path(r)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.card())
+        p.drawPath(path)
         if self._hover.x > 0.01:
             c = theme.hover()
             c.setAlphaF(c.alphaF() * self._hover.x)
-            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(c)
-            p.drawRoundedRect(r, 12, 12)
+            p.drawPath(path)
+        sc = self.press_scale()
+        p.save()
+        p.translate(r.center())
+        p.scale(sc, sc)
+        p.translate(-r.center())
         if self.pm is not None:
-            ir = QtCore.QRectF(r.center().x() - 14, r.center().y() - 14, 28, 28)
+            inner = self.width() * (2.0 / 3.0)  # LAUNCH_ICON_BIG: 容器不变，内部图标放大（60 → 40），四角仍在圆内
+            ir = QtCore.QRectF(r.center().x() - inner / 2.0, r.center().y() - inner / 2.0, inner, inner)
             p.drawPixmap(ir.toRect(), self.pm)
         else:
             p.setFont(ui_font(15, W.Bold))
             p.setPen(theme.text(0.8))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, (self.item.get("name") or "?")[:1])
+        p.restore()
+
+
+class LaunchAdd(Hoverable):
+    """LAUNCH_ADD: 启动栏末尾常驻的「添加」按钮（3×3 正圆按钮）。"""
+    def __init__(self, on_add=None, parent=None):
+        super().__init__(parent)
+        self.set_size(button_size())
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.setToolTip("添加软件快捷方式")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if on_add is not None:
+            self.clicked.connect(on_add)
+
+    def set_size(self, px: int):
+        self.setFixedSize(px, px)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        path = button_path(r)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.card())
+        p.drawPath(path)
+        if self._hover.x > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setBrush(c)
+            p.drawPath(path)
+        sc = self.press_scale()
+        p.save()
+        p.translate(r.center())
+        p.scale(sc, sc)
+        p.translate(-r.center())
+        p.setFont(icon_font(20))
+        p.setPen(theme.text(0.85))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, G.ADD)
+        p.restore()
 
 
 class PetWidget(QtWidgets.QWidget):
@@ -479,6 +540,13 @@ class PetWidget(QtWidgets.QWidget):
         look = QtCore.QPointF(QtGui.QCursor.pos()) - gc
         near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(QtGui.QCursor.pos()))
         self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0, look, near)
+        # PET_BORDER: 标出形象实际占用的矩形空间（开发者设置可开关）
+        if cfg.get("dev.pet_border", True):
+            pen = QtGui.QPen(QtGui.QColor(79, 140, 255, 190), 1.2)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6), 10, 10)
 
 
 class LaunchStrip(QtWidgets.QScrollArea):
@@ -489,7 +557,7 @@ class LaunchStrip(QtWidgets.QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWidgetResizable(True)
-        self.setFixedHeight(46)
+        self.setFixedHeight(button_size())  # 按钮容器 3×3 格高
         self.viewport().setAutoFillBackground(False)
         self.setStyleSheet("QScrollArea{background:transparent;border:none}")
         self.viewport().setStyleSheet("background:transparent")
@@ -498,12 +566,14 @@ class LaunchStrip(QtWidgets.QScrollArea):
         self.inner.setStyleSheet("#stripInner{background:transparent}")
         self.setWidget(self.inner)
         self.inner.setAutoFillBackground(False)
-        self.row = QtWidgets.QHBoxLayout(self.inner)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        self.row.setSpacing(2)
+        # LAUNCH_ANIM: 不再用 QHBoxLayout，图标由 HomePage 手动定位以便平滑位移动画
         self._anim = QtCore.QPropertyAnimation(self.horizontalScrollBar(), b"value", self)
         self._anim.setDuration(220)
         self._anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+
+    def apply_step(self, step: int):
+        """CONTAINER_SHAPE: 启动图标容器为 3×3 按钮（高 3 格），图标间距 1 格。"""
+        self.setFixedHeight(step * 3)
 
     def wheelEvent(self, e):
         bar = self.horizontalScrollBar()
@@ -521,7 +591,7 @@ class LaunchStrip(QtWidgets.QScrollArea):
 
 
 class HomePage(Page):
-    key, glyph, title, height = "home", G.HOME, "主页", 288
+    key, glyph, title, height = "home", G.HOME, "主页", 300
     auto_fit = True  # CARD_FIT
 
     def __init__(self, ctx):
@@ -535,19 +605,24 @@ class HomePage(Page):
         self.a_mute.clicked.connect(lambda: ctx.audio.toggle_mute())
         self.a_live.clicked.connect(self._toggle_live)
         ctx.live.running_changed.connect(lambda on: self.a_live.set_on(on, None, "聆听中" if on else "实时字幕"))
-        grid = QtWidgets.QGridLayout()
-        grid.setSpacing(8)
+        # CONTAINER_SHAPE: 四个快捷操作 = 4 个 3×3 正圆按钮，2×2 排列、1 格间距，正好占 7×7 格
+        actions = QtWidgets.QWidget(self)
+        grid = QtWidgets.QGridLayout(actions)
+        grid.setSpacing(self._grid_step())
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.addWidget(self.a_pin, 0, 0)
         grid.addWidget(self.a_pt, 0, 1)
         grid.addWidget(self.a_mute, 1, 0)
         grid.addWidget(self.a_live, 1, 1)
-        gw = Card(self, 56, glass=True)
-        gw.setFixedSize(self._grid_card(), self._grid_card())
-        self.gwcard = gw
-        grid.setContentsMargins(10, 16, 10, 16)
-        gw.setLayout(grid)
+        actions.setFixedSize(self._grid_card(), self._grid_card())
+        self.actions = actions
+        self.actions_grid = grid
         self.strip = LaunchStrip()
-        self.launch_row = self.strip.row
+        self.launch_add = LaunchAdd(self._add_launcher)
+        self._launch_widgets: list[QtWidgets.QWidget] = []
+        self._launch_key_map: dict[int, str] = {}
+        self._launch_pos: dict[str, int] = {}
+        self._launch_anims: list[QtCore.QPropertyAnimation] = []
         self.build_launcher()
         self.pet = PetWidget()
         # HOME_ALIGN: 首页首行高度由两张卡决定，形象不能把行撑高（撑高会让卡片纵向居中偏 6px）
@@ -556,10 +631,11 @@ class HomePage(Page):
 
         self.ask_edit = LineEdit("问问小鲸")
         self.ask_edit.setFixedWidth(self._ask_row_w())
-        self.ask_edit.setFixedHeight(self._grid_step() * 2)
+        self.ask_edit.setFixedHeight(self._grid_step() * 3)
+        self.ask_edit.set_radius(self._grid_step() * 1.5)  # CONTAINER_SHAPE: 3 格高胶囊，左右半圆
         self.ask_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.ask_edit.focus_wanted.connect(self.want_focus)
-        self.ask_send = IconButton(G.UP, size=self._send_d(), icon_px=12, tip="发送", parent=self.ask_edit)
+        self.ask_send = IconButton(G.UP, size=self._send_d(), icon_px=15, tip="发送", parent=self.ask_edit)
         self.ask_send.GROW = 0.0  # SEND_HOVER: 发送键不放大，只提亮 + 按下回弹
         self.ask_send.hover_boost = True
         self.ask_send.clicked.connect(self._ask_send)
@@ -567,8 +643,10 @@ class HomePage(Page):
         ask_inner = hbox(self.ask_edit, spacing=0)
         self.ask_row = hbox(None, ask_inner, None, spacing=8)
         # HOME_ALIGN_STRETCH: None -> addStretch(1)，多余空间给拉升项，首行贴顶、问问小鲸仍贴底
-        lay = vbox(hbox(self.media, (self.pet, 1), self.gwcard, spacing=12), self.strip,
-                   None, self.ask_row, spacing=8)
+        step = self._grid_step()
+        # CONTAINER_SHAPE: 行间距严格 1 格，不再插拉伸项（否则会产生 2 格空隙）
+        lay = vbox(hbox(self.media, (self.pet, 1), self.actions, spacing=step), self.strip,
+                   self.ask_row, spacing=step)
         # HOME_ALIGN: 左右各留 1 格（内容区自身还有 12px 内距）
         lay.setContentsMargins(max(0, self._grid_step() - 12), 0, max(0, self._grid_step() - 12), 0)
         self.setLayout(lay)
@@ -578,15 +656,15 @@ class HomePage(Page):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
 
     def _grid_card(self):
-        return self._grid_step() * 8
+        return card_size(self._grid_step())  # CONTAINER_SHAPE: 卡片 7×7 格
 
     def _ask_row_w(self):
         """问问小鲸整行宽度：14 个网格单位，让左右两边压在线上。"""
         return self._grid_step() * 14
 
     def _send_d(self):
-        """发送按钮直径：1.5 个网格单位，叠在胶囊右端内部。"""
-        return int(self._grid_step() * 1.5)
+        """发送按钮直径：2 个网格单位（默认 40px），同心嵌在胶囊右端半圆内。"""
+        return int(self._grid_step() * 2)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -603,13 +681,26 @@ class HomePage(Page):
         self._snap_timer.start()
 
     def _snap_grid(self):
-        """让两张卡片四边与开发者网格线对齐（网格原点在展开内容区左上角）。"""
+        """让卡片/按钮按网格与容器规则对齐（网格原点在展开内容区左上角）。"""
         step = self._grid_step()
-        card = step * 8
+        card = card_size(step)  # 7×7 格
         if self.media.width() != card:
             self.media.setFixedSize(card, card)
-        if self.gwcard.width() != card:
-            self.gwcard.setFixedSize(card, card)
+        if self.actions.width() != card:
+            self.actions.setFixedSize(card, card)
+        self.actions_grid.setSpacing(step)
+        btn = button_size(step)  # 3×3 格正圆按钮
+        for b in (self.a_pin, self.a_pt, self.a_mute, self.a_live):
+            if b.width() != btn:
+                b.set_size(btn)
+        self.strip.apply_step(step)
+        if any(w.width() != btn for w in self._launch_widgets):
+            self._layout_launchers(animate=False)
+        row_lay = self.layout().itemAt(0).layout()
+        if row_lay is not None and row_lay.spacing() != step:
+            row_lay.setSpacing(step)
+        if self.layout().spacing() != step:
+            self.layout().setSpacing(step)
         target = getattr(self, "island", None)
         target = target.content if target is not None else self.window()
         if target is None:
@@ -621,14 +712,16 @@ class HomePage(Page):
         if m.left() != want or m.right() != want:
             lay.setContentsMargins(want, 0, want, 0)
         # HOME_GRID_LOOP: 卡片吸附迭代收敛 + 尺寸变化防抖重吸附
-        ask_h = step * 2
+        ask_h = step * 3  # CONTAINER_SHAPE: 胶囊高 3 格
         ask_w = self._ask_row_w()
         if self.ask_edit.height() != ask_h or self.ask_edit.width() != ask_w:
             self.ask_edit.setFixedSize(ask_w, ask_h)
+        if abs(getattr(self.ask_edit, "radius", 0) - ask_h / 2.0) > 0.1:
+            self.ask_edit.set_radius(ask_h / 2.0)
         d = self._send_d()
         if self.ask_send.width() != d:
             self.ask_send.setFixedSize(d, d)
-        self.ask_send.move(ask_w - d - step, (ask_h - d) // 2)
+        self.ask_send.move(ask_w - d - step // 2, (ask_h - d) // 2)
         self.ask_send._sync_rest()  # GROW_REST_SYNC: 摆好位置后立刻更新放大基准
         self._snap_ask_row(target, step)
         self._place_panel()
@@ -748,14 +841,149 @@ class HomePage(Page):
                 self._ask_show(hist[i + 1]["content"], hist[i]["content"])
                 return
 
-    def build_launcher(self):
-        while self.launch_row.count():
-            it = self.launch_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+    @staticmethod
+    def _launcher_key(item) -> str:
+        try:
+            return os.path.normpath(expand(str(item.get("path", "")))).lower()
+        except Exception:  # noqa: BLE001
+            return str(item.get("path", "")).lower()
+
+    def _animate_launch_x(self, w: QtWidgets.QWidget, x0: int, x1: int, ms: int = 240):
+        """LAUNCH_ANIM: 单个启动图标从旧位置平滑滑到新位置。"""
+        anim = QtCore.QPropertyAnimation(w, b"pos", self)
+        anim.setDuration(ms)
+        anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        anim.setStartValue(QtCore.QPoint(int(x0), 0))
+        anim.setEndValue(QtCore.QPoint(int(x1), 0))
+
+        def _done(a=anim):
+            try:
+                self._launch_anims.remove(a)
+            except ValueError:
+                pass
+        anim.finished.connect(_done)
+        self._launch_anims.append(anim)
+        anim.start()
+
+    def _layout_launchers(self, animate: bool = False):
+        """LAUNCH_ANIM: 手动排布启动栏图标（3×3 按钮 + 1 格间距），可选从旧位置滑动到新位置。"""
+        step = self._grid_step()
+        btn = button_size(step)
+        widgets = list(self._launch_widgets)
+        n = len(widgets)
+        total = n * btn + max(0, n - 1) * step
+        inner = self.strip.inner
+        inner.setMinimumWidth(max(1, total))
+        for a in list(getattr(self, "_launch_anims", [])):
+            try:
+                a.stop()
+            except RuntimeError:
+                pass
+        self._launch_anims = []
+        key_map = getattr(self, "_launch_key_map", {})
+        old_pos = getattr(self, "_launch_pos", {})
+        new_pos: dict[str, int] = {}
+        pending = []
+        for i, w in enumerate(widgets):
+            x = i * (btn + step)
+            key = "__add__" if w is self.launch_add else key_map.get(id(w))
+            if w.width() != btn:
+                w.set_size(btn)
+            if w.parent() is not inner:
+                w.setParent(inner)
+            old = old_pos.get(key) if key is not None else None
+            start = old if (animate and old is not None) else x
+            w.move(int(start), 0)
+            w.show()
+            if key is not None:
+                new_pos[key] = x
+            if animate and old is not None and old != x:
+                pending.append((w, old, x))
+        self._launch_pos = new_pos
+        for w, old, x in pending:
+            self._animate_launch_x(w, old, x)
+
+    def build_launcher(self, animate: bool = False):
+        for w in getattr(self, "_launch_widgets", []):
+            if w is not self.launch_add:
+                w.setParent(None)
+                w.deleteLater()
+        widgets: list[QtWidgets.QWidget] = []
+        key_map: dict[int, str] = {}
+        inner = self.strip.inner
         for item in cfg.get("launcher") or []:
-            self.launch_row.addWidget(LaunchIcon(item, self._open))
-        self.launch_row.addStretch(1)
+            icon = LaunchIcon(item, self._open, inner)
+            icon.hide()
+            # LAUNCH_REMOVE: 快捷方式右键 → 移除这个
+            icon.right_clicked.connect(lambda it=item: self._launcher_menu(it))
+            widgets.append(icon)
+            key_map[id(icon)] = self._launcher_key(item)
+        widgets.append(self.launch_add)
+        key_map[id(self.launch_add)] = "__add__"
+        self._launch_widgets = widgets
+        self._launch_key_map = key_map
+        self._layout_launchers(animate)
+
+    def _launcher_menu(self, item):
+        """LAUNCH_REMOVE: 快捷方式右键菜单。"""
+        from .system import styled_menu
+        m = styled_menu(self)
+        act = m.addAction("移除这个")
+        act.triggered.connect(lambda _=False, it=item: self._remove_launcher(it))
+        if self.island is not None:
+            self.island.locks.add("menu")
+            m.aboutToHide.connect(lambda: self.island.locks.discard("menu"))
+        m.popup(QtGui.QCursor.pos())
+
+    def _remove_launcher(self, item):
+        """从 launcher 配置移除该快捷方式并重排启动栏。"""
+        target = os.path.normpath(expand(str(item.get("path", ""))))
+        items = list(cfg.get("launcher") or [])
+        kept = []
+        removed = False
+        for it in items:
+            try:
+                path = os.path.normpath(expand(str(it.get("path", ""))))
+            except Exception:  # noqa: BLE001
+                path = ""
+            if not removed and (it is item or path == target):
+                removed = True
+                continue
+            kept.append(it)
+        if not removed:
+            return
+        cfg.set("launcher", kept)
+        self.build_launcher(animate=True)
+        self._snap_grid()
+
+    def _add_launcher(self):
+        """LAUNCH_ADD: 选择程序/快捷方式加入启动栏。"""
+        isl = self.island
+        if isl is not None:
+            isl.locks.add("pin")
+        try:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self.window(), "添加软件快捷方式", "",
+                "程序 (*.exe *.lnk *.bat *.cmd);;所有文件 (*)")
+        finally:
+            if isl is not None:
+                isl.locks.discard("pin")
+        if not path:
+            return
+        norm = os.path.normpath(path)
+        items = list(cfg.get("launcher") or [])
+        for it in items:
+            try:
+                old_path = os.path.normpath(expand(str(it.get("path", ""))))
+                if old_path.lower() == norm.lower():
+                    return
+            except Exception:  # noqa: BLE001
+                continue
+        item = {"name": os.path.splitext(os.path.basename(norm))[0], "path": norm.replace("\\", "/")}
+        items.append(item)
+        cfg.set("launcher", items)
+        self.build_launcher(animate=True)
+        self._snap_grid()
 
     def _open(self, path, exe=None, args=None):
         res = self.ctx.windows.open_or_focus(path, exe, args)
@@ -865,7 +1093,8 @@ class HistoryList(QtWidgets.QWidget, Themed):
 
 
 class MessagesPage(Page):
-    key, glyph, title, height = "msg", G.MESSAGE, "消息", 200
+    key, glyph, title, height = "msg", G.MESSAGE, "消息", 140
+    auto_fit = True  # CONTENT_FIT_SCROLL: 页面高度跟随消息历史内容
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -878,20 +1107,30 @@ class MessagesPage(Page):
             t.clicked.connect(lambda k=k: self._open(k))
         self.hist = HistoryList()
         sc = ScrollArea()
+        self.sc = sc  # CONTENT_FIT_SCROLL: 历史区高度随条目数伸缩
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.hist)
         lay.addStretch(1)
         clear = PillButton("全部已读", G.CHECK, height=26)
+        clear.GROW = 0.0  # MSG_CLEAR_HOVER: 带文字按钮不做几何放大，避免与布局冲突产生闪烁（只提亮 + 按下回弹）
         clear.clicked.connect(self._clear_all)
+        self.clear_btn = clear
         head = hbox(None, clear)
         tiles = list(self.tiles.values())
         # MSG_CAPSULE_ROW: 尾部拉伸吃余量，三胶囊紧邻、间隔严格 1 格
         self.tiles_row = hbox(tiles[0], self._grid_step(), tiles[1], self._grid_step(), tiles[2], None, spacing=0)
-        self.setLayout(vbox(self.tiles_row, head, (sc, 1), spacing=8))
+        self.setLayout(vbox(self.tiles_row, head, self.sc, None, spacing=8))
+        self._fit_history()
 
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
+
+    def _fit_history(self):
+        """CONTENT_FIT_SCROLL: 历史列表区按条目数定高（最多显示 4 条，超出在列表内滚动）。"""
+        step = self._grid_step()
+        rows_h = max(30, len(self.hist.rows) * 30)
+        self.sc.setFixedHeight(min(rows_h, step * 6))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -944,6 +1183,8 @@ class MessagesPage(Page):
             last = next((h for h in hist if h.get("kind") == k), None)
             t.set_count(counts.get(k, 0), time.strftime("%H:%M", time.localtime(last["time"])) if last else "")
         self.hist.set_rows(hist)
+        self._fit_history()
+        self.schedule_fit()
 
     def on_show(self):
         super().on_show()

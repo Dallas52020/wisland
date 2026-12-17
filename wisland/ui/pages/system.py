@@ -8,8 +8,8 @@ from ...core.bg import run_bg
 from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
-from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Sparkline,
-                       Themed, Tile, fmt_bytes, hbox, painter, vbox)
+from ..widgets import (Card, Hoverable, IconButton, Label, LargeCard, PillButton, ScrollArea, Segmented, Slider,
+                       Sparkline, Themed, Tile, fmt_bytes, glass_surface, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -104,7 +104,7 @@ class ControlsPage(Page):
         self.right_col = vbox(self.wifi, self.bt, self.proxy, self.tun, None, spacing=_st)
 
         # CTL_VPN_CARD_15x7: VPN 状态做成 15×7 横卡（1 格=20px 即 300×140），贴页面左下
-        self.card = Card(radius=48)
+        self.card = LargeCard()  # CTL_VPN_CARD_INDEP: 更大卡片独立绘制，不受卡片参数影响
         self.card.setFixedSize(_st * 15, _st * 7)
         _inner = _st * 15 - 32
         _mode_w = int(_inner * 0.49)
