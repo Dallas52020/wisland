@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import time
 
-from PySide6 import QtCore, QtGui
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.config import DATA_DIR
-from ..theme import G, W, theme
-from ..widgets import Hoverable, Label, PillButton, painter, vbox
+from ..containers import button_path, button_size, capsule_path, capsule_size, grid_step
+from ..theme import G, W, icon_font, theme, ui_font
+from ..widgets import Hoverable, Label, hbox, painter, vbox
 from .base import Page
+
+Qt = QtCore.Qt
 
 
 class RecordGlyphButton(Hoverable):
-    """iPhone 风格录屏图标：外圆环 + 中心实心圆点，录制中变红。"""
-    def __init__(self, size: int = 64, tip: str = "", parent=None):
+    """iPhone 风格录屏图标：外圆环 + 中心实心圆点，录制中变红；3×3 格正圆按钮容器。"""
+    def __init__(self, tip: str = "", parent=None):
         super().__init__(parent)
-        self.setFixedSize(int(size * 1.5), size)
+        self.setFixedSize(button_size(), button_size())
         self.recording = False
         if tip:
             self.setToolTip(tip)
@@ -28,16 +31,15 @@ class RecordGlyphButton(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         s = self.press_scale()
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        radius = min(r.height() * 0.28, 18.0)
         base = QtGui.QColor(theme.card(1.0 + 0.5 * self._hover.x))
         p.setPen(QtGui.QPen(theme.outline()))
         p.setBrush(base)
-        p.drawRoundedRect(r, radius, radius)
+        p.drawPath(button_path(r))  # CONTAINER_SHAPE: 按钮 = 3×3 格正圆
         color = QtGui.QColor("#ff453a") if self.recording else QtGui.QColor(theme.text(0.95))
         c = r.center()
         outer = min(r.width(), r.height()) * 0.30
@@ -51,6 +53,47 @@ class RecordGlyphButton(Hoverable):
         p.setBrush(color)
         p.drawEllipse(c, inner, inner)
 
+class RecordCapsuleButton(Hoverable):
+    """打开视频文件夹：3×7 格横向胶囊按钮（左右两侧半圆）。"""
+    def __init__(self, text: str, glyph: str = G.OPEN, tip: str = "", parent=None):
+        super().__init__(parent)
+        self.text = text
+        self.glyph = glyph
+        self.setFixedSize(*capsule_size())
+        if tip:
+            self.setToolTip(tip)
+
+    def sync_size(self):
+        w, h = capsule_size()
+        if self.width() != w or self.height() != h:
+            self.setFixedSize(w, h)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        s = self.press_scale()
+        p.translate(r.center())
+        p.scale(s, s)
+        p.translate(-r.center())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(theme.card(1.0 + 0.6 * self._hover.x)))
+        p.drawPath(capsule_path(r))  # CONTAINER_SHAPE: 胶囊 = 3×7 格横向半圆端
+        p.setPen(theme.text(0.92))
+        fg_font = ui_font(12.5, W.Medium)
+        fm = QtGui.QFontMetrics(fg_font)
+        text = fm.elidedText(self.text, Qt.TextElideMode.ElideRight, int(r.width() - 24))
+        icon_w, gap = 16.0, 4.0
+        total = icon_w + gap + fm.horizontalAdvance(text)
+        x = r.center().x() - total / 2.0
+        if self.glyph:
+            p.setFont(icon_font(14))
+            p.drawText(QtCore.QRectF(x, r.y(), icon_w, r.height()), Qt.AlignmentFlag.AlignCenter, self.glyph)
+            x += icon_w + gap
+        p.setFont(fg_font)
+        p.drawText(QtCore.QRectF(x, r.y(), total, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+
 class RecordPage(Page):
     key, glyph, title, height = "record", G.MONITOR, "录屏", 230
     auto_fit = True  # CARD_FIT
@@ -62,11 +105,12 @@ class RecordPage(Page):
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
 
-        self.big = RecordGlyphButton(size=64, tip="开始录屏")
+        self.big = RecordGlyphButton(tip="开始录屏")
         self.big.clicked.connect(self._toggle)
-        self.status = Label("准备就绪", 13, W.Medium, level=2,
+        # RECORD_INIT_EMPTY: 初始不显示占位文字，仅在录制/结果/错误时显示状态
+        self.status = Label("", 13, W.Medium, level=2,
                             align=QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.folder = PillButton("打开视频文件夹", G.OPEN)
+        self.folder = RecordCapsuleButton("打开视频文件夹", G.OPEN)
         self.folder.clicked.connect(self._open_folder)
 
         rec = self.ctx.recorder
@@ -75,7 +119,43 @@ class RecordPage(Page):
         rec.error.connect(self._on_error)
 
         # TOP4: 首行（大按钮）从页面顶部开始排，不再纵向居中
-        self.setLayout(vbox(self.big, self.status, self.folder, None, spacing=12))
+        # RECORD_BTN_GRID: 按钮由左侧留白推到网格线（与其它页面首列一致）
+        # RECORD_CAPSULE_RIGHT: 文件夹胶囊在录屏按钮右侧，间隔 1 格
+        _m = max(0, grid_step() - 12)
+        self._st = grid_step()
+        self.status.setFixedHeight(self._st)
+        self._gap = QtWidgets.QWidget()
+        self._gap.setFixedWidth(self._st)
+        self._row_top = hbox(self.big, self._gap, self.folder, None, margins=(_m, 0, 0, 0), spacing=0)
+        self._status_box = QtWidgets.QWidget()
+        self._status_box.setLayout(hbox((self.status, 1), margins=(_m, 0, _m, 0)))
+        self._status_box.hide()
+        self.setLayout(vbox(self._row_top, self._status_box, None, spacing=self._st))
+
+    def _set_status(self, text: str):
+        text = text or ""
+        self.status.setText(text)
+        self._status_box.setVisible(bool(text))
+        self.schedule_fit()
+
+    def _snap_grid(self):
+        st = grid_step()
+        btn = button_size()
+        if self.big.width() != btn or self.big.height() != btn:
+            self.big.setFixedSize(btn, btn)
+        self.folder.sync_size()
+        if st != self._st:
+            self._st = st
+            self._gap.setFixedWidth(st)
+            self.status.setFixedHeight(st)
+            m = max(0, st - 12)
+            self._row_top.setContentsMargins(m, 0, 0, 0)
+            self._status_box.layout().setContentsMargins(m, 0, m, 0)
+            self.layout().setSpacing(st)
+
+    def on_show(self):
+        super().on_show()
+        self._snap_grid()
 
     def _toggle(self):
         rec = self.ctx.recorder
@@ -84,7 +164,7 @@ class RecordPage(Page):
             return
         ok, msg = rec.available()
         if not ok:
-            self.status.setText(msg)
+            self._set_status(msg)
             return
         self._start = time.monotonic()
         rec.start()
@@ -93,7 +173,7 @@ class RecordPage(Page):
         if on:
             self.big.set_recording(True)
             self.big.setToolTip("停止录屏")
-            self.status.setText("录制中 00:00")
+            self._set_status("录制中 00:00")
             self.timer.start()
         else:
             self.big.set_recording(False)
@@ -102,13 +182,13 @@ class RecordPage(Page):
 
     def _tick(self):
         sec = int(time.monotonic() - self._start)
-        self.status.setText("录制中 %02d:%02d" % (sec // 60, sec % 60))
+        self._set_status("录制中 %02d:%02d" % (sec // 60, sec % 60))
 
     def _on_done(self, p: str):
-        self.status.setText("已保存，点下方打开文件夹")
+        self._set_status("已保存，点右侧打开文件夹")
 
     def _on_error(self, msg: str):
-        self.status.setText(msg)
+        self._set_status(msg)
 
     def _open_folder(self):
         folder = DATA_DIR / "recordings"

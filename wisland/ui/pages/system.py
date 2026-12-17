@@ -2,11 +2,14 @@
 """控制中心（音量 / 亮度 / WiFi / 蓝牙 / Clash Verge）、窗口切换、性能监控。"""
 from __future__ import annotations
 
+import math
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.bg import run_bg
 from ...core.config import cfg
 from ..anim import clamp
+from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS, big_span, capsule_unit
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LargeCard, PillButton, ScrollArea, Segmented, Slider,
                        Sparkline, Themed, Tile, fmt_bytes, glass_surface, hbox, painter, vbox)
@@ -70,17 +73,40 @@ def styled_menu(parent=None) -> QtWidgets.QMenu:
     return m
 
 
+class CtlCard(LargeCard):
+    """控制页 VPN 卡片：可拖动（空白处按住左键）。"""
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            e.accept()
+        else:
+            super().mousePressEvent(e)
+
+
 class ControlsPage(Page):
     key, glyph, title, height = "ctl", G.SLIDERS, "控制", 180
+    CTL_DRAG_THRESHOLD = 4   # CTL_DRAG: 超过该像素位移才算拖动
+    CTL_BIG_ROWS = 4         # CTL_BIG_ROWS: 大单位可用行数上限（4 行 = 15 格 = 300px）
+    # 各容器的格尺寸（宽, 高）与默认大单位坐标
+    # CTL_SLIDER_VERTICAL: 音量/亮度滑块为竖向 3×7 胶囊（CAPSULE_ORIENT：仅滑块类容器可用竖向胶囊）
+    CTL_SPEC = {
+        "vol": capsule_unit("slider", vertical=True), "bri": capsule_unit("slider", vertical=True),
+        "card": (15, 7),
+        "wifi": (7, 3), "bt": (7, 3), "proxy": (7, 3), "tun": (7, 3),
+    }
+    CTL_DEFAULT = {
+        "vol": (0, 0), "bri": (1, 0), "card": (2, 0),
+        "wifi": (6, 0), "bt": (8, 0), "proxy": (6, 1), "tun": (8, 1),
+    }
 
     def __init__(self, ctx):
         super().__init__(ctx)
-        # CTL_SLIDER_3x31: 两个滑块 3 格高胶囊、宽 31 格、左右各留 1 格
+        self._drag_info = None
+        self._pos: dict[str, list[int]] = {}   # CTL_LAYOUT: 大对齐单位坐标
+        self._load_layout()
+        # CTL_SLIDER_VERTICAL: 两个竖向胶囊滑块 3 格宽 × 7 格高
         _st0 = self._grid_step()
-        self.vol = Slider(G.VOLUME, height=_st0 * 3)
-        self.bri = Slider(G.SUN, height=_st0 * 3)
-        for _s in (self.vol, self.bri):
-            _s.setFixedWidth(_st0 * 31)
+        self.vol = Slider(G.VOLUME, height=_st0 * 7, vertical=True)
+        self.bri = Slider(G.SUN, height=_st0 * 7, vertical=True)
         self.vol.moved.connect(self._set_vol)
         self.vol.icon_clicked.connect(lambda: ctx.audio.toggle_mute())
         self.bri.moved.connect(lambda v: ctx.brightness.set(None, round(v * 100)))
@@ -99,12 +125,9 @@ class ControlsPage(Page):
         # CTL_VPN_FIT: 系统代理 / TUN 两枚磁贴没尺寸时只有 52px 高，会把右列挤歪
         for _t in (self.wifi, self.bt, self.proxy, self.tun):
             _t.setFixedSize(_st * 7, _st * 3)
-        # CTL_VPN_FIT: 系统代理 / TUN 两枚磁贴也进右列（Clash 运行时才显示），
-        # 否则它们是没父级的游离控件，开了 VPN 也画不出来
-        self.right_col = vbox(self.wifi, self.bt, self.proxy, self.tun, None, spacing=_st)
 
         # CTL_VPN_CARD_15x7: VPN 状态做成 15×7 横卡（1 格=20px 即 300×140），贴页面左下
-        self.card = LargeCard()  # CTL_VPN_CARD_INDEP: 更大卡片独立绘制，不受卡片参数影响
+        self.card = CtlCard()  # CTL_VPN_CARD_INDEP: 更大卡片独立绘制，不受卡片参数影响；CTL_DRAG: 支持拖动
         self.card.setFixedSize(_st * 15, _st * 7)
         _inner = _st * 15 - 32
         _mode_w = int(_inner * 0.49)
@@ -125,15 +148,19 @@ class ControlsPage(Page):
                                  None,
                                  hbox(self.speed_up, None, self.speed_dn, spacing=8),
                                  spacing=10, margins=(16, 14, 16, 14)))
-        left = vbox(self.vol, self.bri, self.card, None, spacing=_st)
         for w in (self.card, self.proxy, self.tun):
             w.hide()
-        gw = QtWidgets.QWidget()
-        gw.setLayout(self.right_col)
-        gw.setFixedWidth(_st * 7)
-        # TOP4: 控件页原本纵向居中，改为从页面顶部起排，首卡与其它页一样距上沿 4 格
-        self.setLayout(hbox(left, vbox(gw, None), spacing=_st,
-                            margins=(max(0, _st - 12), 0, max(0, _st - 12), 0)))
+        # CTL_BIG_UNIT: 去掉布局，按大对齐单位（3×3 格 + 间隔 1 格）绝对定位所有容器
+        self._ctrls = {
+            "vol": self.vol, "bri": self.bri, "card": self.card,
+            "wifi": self.wifi, "bt": self.bt, "proxy": self.proxy, "tun": self.tun,
+        }
+        self._wkey = {w: k for k, w in self._ctrls.items()}
+        for w in self._ctrls.values():
+            w.setParent(self)
+            w.installEventFilter(self)   # CTL_DRAG: 统一处理拖动/让位
+        self.card.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._place_big()
         self._sync_height()
 
     def _grid_step(self) -> int:
@@ -143,15 +170,281 @@ class ControlsPage(Page):
             _v = 20
         return max(4, min(64, _v))
 
-    def _sync_height(self):
-        """CTL_VPN_FIT: 控制页高度跟着可见内容走——Clash 运行时多两枚磁贴和一张卡片。"""
+    # ---------------- 大对齐单位布局 / 拖动 ----------------
+    def _load_layout(self):
+        """CTL_LAYOUT: 读取控制页容器的大单位坐标（缺省用默认排布）。
+        滑块改为竖向胶囊后旧排布失效，layout_ver < 3 时重置为新的默认排布。"""
+        for k, d in self.CTL_DEFAULT.items():
+            self._pos[k] = [int(d[0]), int(d[1])]
+        try:
+            ver = int(cfg.get("controls.layout_ver", 1) or 1)
+        except Exception:  # noqa: BLE001
+            ver = 1
+        saved = cfg.get("controls.layout", {}) or {}
+        if ver >= 3 and isinstance(saved, dict):
+            for k in self._pos:
+                p = saved.get(k)
+                if isinstance(p, (list, tuple)) and len(p) == 2:
+                    try:
+                        self._pos[k] = [int(p[0]), int(p[1])]
+                    except Exception:  # noqa: BLE001
+                        pass
+        if ver < 3:
+            cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
+            cfg.set("controls.layout_ver", 3)
+
+    def _save_layout(self):
+        cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()})
+
+    def _span(self, key: str) -> tuple[int, int]:
+        uc, ur = self.CTL_SPEC[key]
+        return big_span(uc), big_span(ur)
+
+    def _origin_x(self, st: int) -> int:
+        return max(0, st - 12)
+
+    def _bounds(self, st: int) -> tuple[int, int]:
+        # 折叠/未挂到岛上时页面宽度还是默认值，统一用展开宽度推算（内容区左右各 12px PAD）
+        w = 0
+        if self.island is not None:
+            try:
+                w = int(self.island.expand_width()) - 24
+            except Exception:  # noqa: BLE001
+                w = 0
+        if w < 200:
+            try:
+                w = max(200, int(cfg.get("island.expand_width", 660)) - 24)
+            except Exception:  # noqa: BLE001
+                w = 796
+        cols_cells = max(1, (w - 2 * self._origin_x(st)) // st)
+        cols = max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS)
+        return cols, self.CTL_BIG_ROWS
+
+    @staticmethod
+    def _overlap_ctrl(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+        ac, ar, aw, ah = a
+        bc, br, bw, bh = b
+        return not (ac + aw <= bc or bc + bw <= ac or ar + ah <= br or br + bh <= ar)
+
+    def _nearest_free_ctrl(self, span: tuple[int, int], from_c: int, from_r: int,
+                           occupied: list[tuple[int, int, int, int]], cols: int, rows: int):
+        sc, sr = span
+        best, best_d = None, None
+        for r in range(0, max(0, rows - sr) + 1):
+            for c in range(0, max(0, cols - sc) + 1):
+                rect = (c, r, sc, sr)
+                if any(self._overlap_ctrl(rect, o) for o in occupied):
+                    continue
+                d = (c - from_c) ** 2 + (r - from_r) ** 2
+                if best_d is None or d < best_d:
+                    best, best_d = (c, r), d
+        return best
+
+    def _stop_anim(self, w):
+        anim = getattr(w, "_pos_anim", None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            w._pos_anim = None
+
+    def _place_big(self):
+        """CTL_BIG_UNIT: 按大单位坐标定位所有容器（步距 4 格 = 80px，原点相对内容区 (20,80)）。"""
         st = self._grid_step()
-        tiles = [w for w in (self.wifi, self.bt, self.proxy, self.tun) if not w.isHidden()]
-        right_h = len(tiles) * st * 3 + max(0, len(tiles) - 1) * st
-        left_h = st * 3 * 2 + st
-        if not self.card.isHidden():
-            left_h += st + max(self.card.height(), st * 4)
-        self.set_height(max(180, left_h, right_h))
+        ox = self._origin_x(st)
+        pitch = BIG_PITCH_CELLS * st
+        cols, rows = self._bounds(st)
+        for key, w in self._ctrls.items():
+            self._stop_anim(w)
+            uc, ur = self.CTL_SPEC[key]
+            w.setFixedSize(st * uc, st * ur)
+            sc, sr = self._span(key)
+            col, row = self._pos.get(key, [0, 0])
+            col = max(0, min(int(col), cols - sc))
+            row = max(0, min(int(row), rows - sr))
+            self._pos[key] = [col, row]
+            w.move(ox + col * pitch, row * pitch)
+
+    def _snap_macro(self, w) -> tuple[int, int]:
+        key = self._wkey[w]
+        st = self._grid_step()
+        ox = self._origin_x(st)
+        pitch = BIG_PITCH_CELLS * st
+        cols, rows = self._bounds(st)
+        sc, sr = self._span(key)
+        col = math.floor((w.x() - ox) / pitch + 0.5)
+        row = math.floor(w.y() / pitch + 0.5)
+        return max(0, min(col, cols - sc)), max(0, min(row, rows - sr))
+
+    def _place_ctrl(self, key: str, w, col: int, row: int, animate: bool):
+        self._pos[key] = [col, row]
+        st = self._grid_step()
+        x = self._origin_x(st) + col * BIG_PITCH_CELLS * st
+        y = row * BIG_PITCH_CELLS * st
+        self._stop_anim(w)
+        if not animate or w.pos() == QtCore.QPoint(x, y):
+            w.move(x, y)
+            return
+        anim = QtCore.QPropertyAnimation(w, b"pos", self)
+        anim.setDuration(200)  # YIELD_ANIM: 让位动画 200ms
+        anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        anim.setStartValue(w.pos())
+        anim.setEndValue(QtCore.QPoint(x, y))
+        w._pos_anim = anim
+        anim.start()
+
+    def _yield_overlaps(self, drag_widget, animate: bool = True) -> bool:
+        """CTL_YIELD: 拖动容器重叠时，其它可见容器自动让位到最近空闲大单位并播放动画。"""
+        st = self._grid_step()
+        cols, rows = self._bounds(st)
+        drag_key = self._wkey[drag_widget]
+        dc, dr = self._snap_macro(drag_widget)
+        dw, dh = self._span(drag_key)
+        drag_rect = (dc, dr, dw, dh)
+        moved = False
+        for key, w in self._ctrls.items():
+            if w is drag_widget or w.isHidden():
+                continue
+            pos = self._pos.get(key, [0, 0])
+            sw, sh = self._span(key)
+            rect = (int(pos[0]), int(pos[1]), sw, sh)
+            if not self._overlap_ctrl(rect, drag_rect):
+                continue
+            occupied = [drag_rect]
+            for ok, ow in self._ctrls.items():
+                if ow is drag_widget or ow is w or ow.isHidden():
+                    continue
+                op = self._pos.get(ok, [0, 0])
+                ow_c, ow_r = self._span(ok)
+                occupied.append((int(op[0]), int(op[1]), ow_c, ow_r))
+            spot = self._nearest_free_ctrl((sw, sh), rect[0], rect[1], occupied, cols, rows)
+            if spot is not None and spot != (rect[0], rect[1]):
+                self._place_ctrl(key, w, spot[0], spot[1], animate)
+                moved = True
+        return moved
+
+    def _normalize_visible(self):
+        """可见容器之间去重（配置迁移 / Clash 卡片重新出现时避免重叠）。"""
+        st = self._grid_step()
+        cols, rows = self._bounds(st)
+        occupied: list[tuple[int, int, int, int]] = []
+        changed = False
+        for key, w in self._ctrls.items():
+            if w.isHidden():
+                continue
+            sc, sr = self._span(key)
+            col, row = self._pos.get(key, [0, 0])
+            col = max(0, min(int(col), cols - sc))
+            row = max(0, min(int(row), rows - sr))
+            rect = (col, row, sc, sr)
+            if any(self._overlap_ctrl(rect, o) for o in occupied):
+                spot = self._nearest_free_ctrl((sc, sr), col, row, occupied, cols, rows)
+                if spot is not None:
+                    col, row = spot
+                    rect = (col, row, sc, sr)
+                    changed = True
+            if self._pos.get(key) != [col, row]:
+                self._pos[key] = [col, row]
+                changed = True
+            occupied.append(rect)
+        if changed:
+            self._place_big()
+            self._save_layout()
+
+    def _rows_needed(self, extra_rows: int = 0) -> int:
+        rows_needed = extra_rows
+        for key, w in self._ctrls.items():
+            if w.isHidden():
+                continue
+            row = int(self._pos.get(key, [0, 0])[1])
+            sr = self._span(key)[1]
+            rows_needed = max(rows_needed, row + sr)
+        return max(1, min(self.CTL_BIG_ROWS, rows_needed))
+
+    def _update_height(self):
+        """CTL_FIT: 页面高度严格等于可见内容占据的大单位行数（每行 4 格减去末尾 1 格间隔）。"""
+        st = self._grid_step()
+        rows = self._rows_needed()
+        self.set_height((rows * BIG_PITCH_CELLS - 1) * st)
+
+    def _ensure_drag_height(self, w):
+        """CTL_FIT: 拖动到当前页面下方时先长高，避免容器被页面底边裁掉。"""
+        key = self._wkey[w]
+        col, row = self._snap_macro(w)
+        need = max(self._rows_needed(), row + self._span(key)[1])
+        h = (min(self.CTL_BIG_ROWS, need) * BIG_PITCH_CELLS - 1) * self._grid_step()
+        if h > int(self.height):
+            self.set_height(h)
+
+    def _sync_height(self):
+        """CTL_VPN_FIT: 控制页高度跟着可见内容与摆放位置走；拖动过程中不被外部刷新打断。"""
+        if self._drag_info is not None:
+            return
+        self._normalize_visible()
+        self._update_height()
+
+    def _on_ctrl_drag(self, w):
+        self._yield_overlaps(w, animate=True)
+        self._ensure_drag_height(w)
+
+    def _on_ctrl_moved(self, w):
+        """CTL_DRAG: 拖动结束：就近吸附大单位、确认让位、保存并更新页面高度。"""
+        key = self._wkey[w]
+        st = self._grid_step()
+        ox = self._origin_x(st)
+        pitch = BIG_PITCH_CELLS * st
+        col, row = self._snap_macro(w)
+        self._stop_anim(w)
+        w.move(ox + col * pitch, row * pitch)
+        self._pos[key] = [col, row]
+        self._yield_overlaps(w, animate=True)
+        self._save_layout()
+        self._update_height()
+
+    def eventFilter(self, obj, ev):
+        """CTL_DRAG: 磁贴/卡片任意处、滑块左侧图标处按住可拖动容器（滑块其余区域仍调数值）。"""
+        if obj in self._wkey:
+            t = ev.type()
+            if t == QtCore.QEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
+                if obj in (self.vol, self.bri):
+                    if getattr(obj, "vertical", False):
+                        # 竖向胶囊滑块：底部图标区可拖动容器，上方轨道区调数值
+                        if ev.position().y() <= obj.height() - obj.width() * 0.9:
+                            self._drag_info = None
+                            return False
+                    elif ev.position().x() >= obj.height() * 0.9:
+                        self._drag_info = None   # 横向滑块轨道区域：保持原数值拖动
+                        return False
+                self._drag_info = {
+                    "w": obj, "start": ev.globalPosition().toPoint(), "origin": obj.pos(),
+                    "cursor": obj.cursor().shape(), "dragging": False,
+                }
+                return False
+            info = self._drag_info
+            if info is not None and info["w"] is obj:
+                if t == QtCore.QEvent.Type.MouseMove and (ev.buttons() & Qt.MouseButton.LeftButton):
+                    d = ev.globalPosition().toPoint() - info["start"]
+                    if not info["dragging"] and (abs(d.x()) > self.CTL_DRAG_THRESHOLD
+                                                 or abs(d.y()) > self.CTL_DRAG_THRESHOLD):
+                        info["dragging"] = True
+                        obj.raise_()
+                        obj.setCursor(Qt.CursorShape.ClosedHandCursor)
+                        if hasattr(obj, "_icon_press"):
+                            obj._icon_press = False
+                    if info["dragging"]:
+                        obj.move(info["origin"] + d)
+                        self._on_ctrl_drag(obj)
+                        return True
+                elif t == QtCore.QEvent.Type.MouseButtonRelease and ev.button() == Qt.MouseButton.LeftButton:
+                    self._drag_info = None
+                    if info["dragging"]:
+                        obj.setCursor(info["cursor"])
+                        if hasattr(obj, "_press"):
+                            obj._press.to(0)
+                            obj._kick()
+                        self._on_ctrl_moved(obj)
+                        return True
+                    return False
+        return super().eventFilter(obj, ev)
 
     def _toggle(self, kind: str):
         """可用就切换开关；检测不到（台式机没蓝牙 / 驱动不支持）时打开对应的系统设置页。"""
@@ -246,6 +539,7 @@ class ControlsPage(Page):
         super().on_show()
         self.ctx.brightness.refresh()
         self.ctx.radio.refresh()
+        self._place_big()
         self._sync_height()
 
 

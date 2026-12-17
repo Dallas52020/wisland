@@ -152,6 +152,8 @@ DEFAULTS: dict = {
         "player_title": "",           # 播放器窗口标题关键字（截图用），如 "Kazumi"
         "source": "",
     },
+    "workbench": {"layout": {}},   # WORKBENCH_LAYOUT: 工作台容器位置；layout_ver>=2 时存 3×3+间隔1 的大单位坐标
+    "controls": {"layout": {}},    # CTL_LAYOUT: 控制页容器位置（大对齐单位坐标）{"vol/bri/card/wifi/bt/proxy/tun": [列, 行]}
     "clipboard": {"max": 10},      # 只保留最近 10 条（置顶的不计）
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},

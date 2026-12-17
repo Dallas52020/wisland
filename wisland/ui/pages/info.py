@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.config import cfg
 from ..anim import clamp
+from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
                        Sparkline, Themed, frosted_card, glass_surface, hbox, painter, vbox)
@@ -504,7 +505,7 @@ class Daily(QtWidgets.QWidget, Themed):
 
 
 class CityChip(Hoverable):
-    """城市胶囊：名称 + 当前温度；选中时半透明白底。"""
+    """城市胶囊：名称 + 当前温度；选中时半透明白底；WEATHER_CHIP_H2: 高度 2 格（默认 40px）。"""
     def __init__(self, idx: int, name: str, parent=None):
         super().__init__(parent)
         self.idx, self.name = idx, name
@@ -512,12 +513,18 @@ class CityChip(Hoverable):
         self.glyph = ("", "Segoe Fluent Icons")
         self.selected = False
         self.default = idx == 0
-        self.setFixedHeight(30)
         self._fit()
 
+    @staticmethod
+    def _step() -> int:
+        try:
+            return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
+        except Exception:  # noqa: BLE001
+            return 20
+
     def _fit(self):
-        fm = QtGui.QFontMetrics(ui_font(12.5, W.DemiBold))
-        self.setFixedWidth(fm.horizontalAdvance(self.name) + fm.horizontalAdvance(self.temp or "--°") + 50)
+        st = self._step()
+        self.setFixedSize(st * 7, st * 2)   # 横向胶囊：宽 7 格 × 高 2 格
 
     def set_info(self, temp: str, glyph):
         self.temp, self.glyph = temp, glyph
@@ -547,12 +554,17 @@ class CityChip(Hoverable):
         p.setFont(ui_font(12.5, W.DemiBold))
         p.setPen(theme.pill_text() if self.selected else theme.text(0.75))
         fm = QtGui.QFontMetrics(p.font())
+        tf = ui_font(12, W.Medium, num=True)
+        fm_t = QtGui.QFontMetrics(tf)
+        temp = self.temp or "--°"
         x = r.x() + 30
-        p.drawText(QtCore.QRectF(x, r.y(), 200, r.height()), Qt.AlignmentFlag.AlignVCenter, self.name)
-        x += fm.horizontalAdvance(self.name) + 6
-        p.setFont(ui_font(12, W.Medium, num=True))
+        name_w = max(20, int(r.right() - x - fm_t.horizontalAdvance(temp) - 12))
+        name = fm.elidedText(self.name, Qt.TextElideMode.ElideRight, name_w)
+        p.drawText(QtCore.QRectF(x, r.y(), name_w, r.height()), Qt.AlignmentFlag.AlignVCenter, name)
+        x += fm.horizontalAdvance(name) + 6
+        p.setFont(tf)
         p.setPen(theme.text2())
-        p.drawText(QtCore.QRectF(x, r.y(), 60, r.height()), Qt.AlignmentFlag.AlignVCenter, self.temp or "--°")
+        p.drawText(QtCore.QRectF(x, r.y(), 60, r.height()), Qt.AlignmentFlag.AlignVCenter, temp)
         if self.default:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.on_color())
@@ -736,41 +748,32 @@ class WeatherCard(Hoverable):
                        "--" if _mx is None else f"{round(_mx)}°")
 
 class WeatherPage(Page):
-    key, glyph, title, height = "weather", G.CLOUD, "天气", 190
-    auto_fit = True  # CARD_FIT
+    key, glyph, title, height = "weather", G.CLOUD, "天气", 220
+    auto_fit = False  # WEATHER_FIT: 页面高度由绝对定位内容按大单位行数决定
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self.sel = 0
         self.data: list[dict] = []
         self.chips: list[CityChip] = []
-        # 顶部：城市胶囊 + 添加
-        self.chip_row = QtWidgets.QHBoxLayout()
-        self.chip_row.setSpacing(4)
-        self.chip_row.setContentsMargins(0, 0, 0, 0)
-        self.add_btn = IconButton(G.ADD, 28, 12, "添加城市")
+        _st = self._grid_step()
+        _btn = _st * 3
+        _ipx = max(12, round(_st * 0.8))
+        # WEATHER_GRID: 顶部城市胶囊 / 添加 / 刷新、三张 7×7 卡片全部按大对齐单位绝对定位
+        # WEATHER_ADD_2x2: 本页“添加城市”按钮单独设为 2×2 格（默认 40×40）
+        self.add_btn = IconButton(G.ADD, _st * 2, max(12, round(_st * 0.75)), "添加城市", parent=self)
+        self.add_btn.GROW = 0.0  # WEATHER_ADD_NO_GROW: 悬停交互只提亮，不放大按钮
         self.add_btn.clicked.connect(self._start_add)
-        self.add_edit = LineEdit("城市名")
-        self.add_edit.setFixedWidth(220)
-        self.add_edit.setFixedHeight(30)
+        self.add_edit = LineEdit("城市名", parent=self)
         self.add_edit.hide()
         self.add_edit.focus_wanted.connect(self.want_focus)
         self.add_edit.returnPressed.connect(self._do_add)
         self.add_edit.installEventFilter(self)
-        refresh = IconButton(G.REFRESH, 28, 12, "刷新")
-        refresh.clicked.connect(lambda: ctx.weather.refresh())
-        head = QtWidgets.QHBoxLayout()
-        head.setSpacing(6)
-        head.setContentsMargins(0, 0, 0, 0)
-        head.addLayout(self.chip_row)
-        head.addWidget(self.add_btn)
-        head.addWidget(self.add_edit)
-        head.addStretch(1)
-        self.msg = Label("", 11.5, level=3)
-        head.addWidget(self.msg)
-        head.addWidget(refresh)
+        self.refresh_btn = IconButton(G.REFRESH, _btn, _ipx, "刷新", parent=self)
+        self.refresh_btn.clicked.connect(lambda: ctx.weather.refresh())
+        self.msg = Label("", 11.5, level=3, parent=self)
 
-        # 详情
+        # 详情（旧布局保留但隐藏）
         self.icon = GlyphLabel(44)
         self.temp = Label("--°", 44, W.Light, num=True)
         self.temp.setFixedHeight(56)
@@ -785,13 +788,12 @@ class WeatherPage(Page):
         self.body.setLayout(vbox(hbox((left, 1), self.daily, spacing=16), self.facts, self.hourly, spacing=6))
         self.body.setParent(self)  # STRAY_TOPLEVEL: 旧详情布局已废弃，挂回页面并隐藏，避免成为无主顶层窗口
         self.body.hide()
-        self.err = Label("", 13, level=2, align=Qt.AlignmentFlag.AlignCenter, wrap=True)
+        self.err = Label("", 13, level=2, align=Qt.AlignmentFlag.AlignCenter, wrap=True, parent=self)
         self.err.hide()
         # WEATHER_CARDS_3x7: 三张 7×7 卡片取代原详情布局（旧 body 不再入布局）
-        self.cards = {"now": WeatherCard("now"), "hours": WeatherCard("hours"), "week": WeatherCard("week")}
-        _cl = [self.cards["now"], self.cards["hours"], self.cards["week"]]
-        self.cards_row = hbox(_cl[0], self._grid_step(), _cl[1], self._grid_step(), _cl[2], None, spacing=0)
-        self.setLayout(vbox(head, self.cards_row, self.err, None, spacing=8))
+        self.cards = {"now": WeatherCard("now", self), "hours": WeatherCard("hours", self),
+                      "week": WeatherCard("week", self)}
+        self._place_layout()
         ctx.weather.cities_updated.connect(self.set_cities)
         ctx.weather.city_added.connect(self._added)
 
@@ -812,16 +814,16 @@ class WeatherPage(Page):
                 c.deleteLater()
             self.chips = []
             for i, n in enumerate(names):
-                c = CityChip(i, n)
+                c = CityChip(i, n, parent=self)
                 c.clicked.connect(lambda i=i: self.select(i))
                 c.right_clicked.connect(lambda i=i: self._menu(i))
-                self.chip_row.addWidget(c)
                 self.chips.append(c)
         for c, d in zip(self.chips, data):
             c.default = c.idx == 0
             c.set_info(f"{round(d['temp'])}°" if d.get("temp") is not None else "--°", weather_glyph(d.get("icon")))
         self.sel = min(self.sel, max(0, len(data) - 1))
         self.select(self.sel)
+        self._place_layout()
 
     def select(self, i: int):
         self.sel = i
@@ -870,30 +872,95 @@ class WeatherPage(Page):
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
 
+    def _bounds_cols(self, st: int) -> tuple[int, int]:
+        w = 0
+        if self.island is not None:
+            try:
+                w = int(self.island.expand_width()) - 24
+            except Exception:  # noqa: BLE001
+                w = 0
+        if w < 200:
+            try:
+                w = max(200, int(cfg.get("island.expand_width", 660)) - 24)
+            except Exception:  # noqa: BLE001
+                w = 796
+        ox = max(0, st - 12)
+        cols_cells = max(1, (w - 2 * ox) // st)
+        return max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS), ox
+
+    def _place_layout(self):
+        """WEATHER_GRID: 天气页全部内容对齐网格并按大对齐单位（3×3 格 + 间隔 1 格）定位。"""
+        st = self._grid_step()
+        pitch = BIG_PITCH_CELLS * st
+        cols, ox = self._bounds_cols(st)
+        btn = st * 3
+        ipx = max(12, round(st * 0.8))
+        # WEATHER_ADD_2x2: 添加城市 2×2 格正圆按钮；刷新按钮保持 3×3 格
+        add_btn = st * 2
+        if self.add_btn.width() != add_btn or self.add_btn.height() != add_btn:
+            self.add_btn.setFixedSize(add_btn, add_btn)
+        self.add_btn.icon_px = max(12, round(st * 0.75))
+        if self.refresh_btn.width() != btn or self.refresh_btn.height() != btn:
+            self.refresh_btn.setFixedSize(btn, btn)
+        self.refresh_btn.icon_px = ipx
+        # 城市胶囊：宽 7 格 × 高 2 格（2 个大单位宽），行内放不下自动换行；最右列留给刷新按钮
+        col, row = 0, 0
+        for c in self.chips:
+            c.setFixedSize(st * 7, st * 2)
+            if col + 2 > cols - 1:
+                col, row = 0, row + 1
+            c.move(ox + col * pitch, row * pitch)
+            c.show()
+            c.raise_()
+            col += 2
+        # 添加按钮紧跟最后一枚城市胶囊
+        if col + 1 > cols or (row == 0 and col >= cols - 1):
+            col, row = 0, row + 1
+        add_col, add_row = col, row
+        self.add_btn.move(ox + add_col * pitch, add_row * pitch)
+        self.add_btn.raise_()
+        self.add_edit.setFixedSize(st * 7, st * 2)
+        self.add_edit.set_radius(st)
+        self.add_edit.move(ox + add_col * pitch, add_row * pitch)
+        self.add_edit.raise_()
+        # 刷新按钮固定在最右大单位列第一行（3×3 正圆按钮）
+        ref_col = cols - 1
+        self.refresh_btn.move(ox + ref_col * pitch, 0)
+        self.refresh_btn.raise_()
+        # 状态文字放在添加按钮与刷新按钮之间的空位（对齐网格）
+        self.msg.setFixedHeight(st)
+        if add_row == 0 and add_col + 1 < ref_col:
+            x = ox + (add_col + 1) * pitch
+            right = ox + ref_col * pitch - st
+            self.msg.setGeometry(x, st, max(st, right - x), st)
+        else:
+            self.msg.setGeometry(ox, st, max(st * 4, (ref_col - 1) * pitch - st), st)
+        # 三张 7×7 天气卡片：大单位 (0/2/4, header_rows)，整体上移 1 格（WEATHER_CARDS_UP1）
+        header_rows = max(1, row + 1)
+        cards_y = header_rows * pitch - st
+        cw = st * 7
+        for i, key in enumerate(("now", "hours", "week")):
+            c = self.cards[key]
+            c.setFixedSize(cw, cw)
+            c.move(ox + i * 2 * pitch, cards_y)
+        err_y = cards_y + cw + st
+        self.err.setGeometry(ox, err_y, max(st, (cols * BIG_PITCH_CELLS - 1) * st), st * 2)
+        # WEATHER_FIT: 页面高度严格贴到内容底边（卡片上移后同步缩短 1 格）
+        content_bottom = cards_y + cw
+        if self.err.isVisible():
+            content_bottom = max(content_bottom, err_y + st * 2)
+        self.set_height(content_bottom)
+
     def showEvent(self, e):
         super().showEvent(e)
-        QtCore.QTimer.singleShot(0, self._snap_grid)
+        QtCore.QTimer.singleShot(0, self._place_layout)
 
     def _snap_grid(self):
-        """三张天气卡片：7×7 格、间距 1 格、左 1 格 / 上 4 格。"""
-        step = self._grid_step()
-        w, h = step * 7, step * 7
-        for c in self.cards.values():
-            if c.width() != w or c.height() != h:
-                c.setFixedSize(w, h)
-        self.cards_row.setSpacing(0)
-        target = getattr(self, "island", None)
-        target = target.content if target is not None else self.window()
-        if target is None:
-            return
-        QtWidgets.QApplication.processEvents()
-        po = self.mapTo(target, QtCore.QPoint(0, 0))
-        want_x = max(0, step - po.x())
-        want_y = max(0, step * 4 - po.y())
-        lay = self.layout()
-        m = lay.contentsMargins()
-        lay.setContentsMargins(want_x, want_y, m.right(), m.bottom())
-        QtWidgets.QApplication.processEvents()
+        self._place_layout()
+
+    def on_show(self):
+        super().on_show()
+        self._place_layout()
     def _menu(self, i: int):
         from .system import styled_menu
         m = styled_menu(self)
@@ -920,6 +987,7 @@ class WeatherPage(Page):
         self.add_btn.hide()
         self.add_edit.clear()
         self.add_edit.show()
+        self._place_layout()
         self.want_focus()
         self.add_edit.setFocus()
         # 点到输入框以外的任何地方就取消（灵动岛内外都算）
@@ -951,6 +1019,7 @@ class WeatherPage(Page):
     def _end_add(self):
         self.add_edit.hide()
         self.add_btn.show()
+        self._place_layout()
         if getattr(self, "_add_watch", None) is not None:
             self._add_watch.stop()
         if self.island is not None:

@@ -696,14 +696,15 @@ class Label(QtWidgets.QWidget, Themed):
 
 
 class Slider(QtWidgets.QWidget, Themed):
-    """iOS 控制中心风格的粗滑块：整条可拖，左侧图标，填充为白色。"""
+    """iOS 控制中心风格的粗滑块：整条可拖；横向左侧图标，竖向底部图标（仅滑块类容器可用竖向胶囊）。"""
     moved = QtCore.Signal(float)        # 拖动中（0..1）
     released = QtCore.Signal(float)
     icon_clicked = QtCore.Signal()
 
-    def __init__(self, glyph: str, parent=None, height: int = 34):
+    def __init__(self, glyph: str, parent=None, height: int = 34, vertical: bool = False):
         super().__init__(parent)
         self.glyph = glyph
+        self.vertical = bool(vertical)   # SLIDER_VERTICAL: 竖向胶囊滑块（3×7 格，仅滑块类容器）
         self.value = 0.0
         self.shown = Spring(0, 520, 1.0, 0.002)
         self.dragging = False
@@ -736,23 +737,30 @@ class Slider(QtWidgets.QWidget, Themed):
         if self.shown.rest:
             self._t.stop()
 
-    def _val_at(self, x: float) -> float:
+    def _val_at(self, x: float, y: float = 0.0) -> float:
+        if self.vertical:
+            return clamp(1.0 - y / max(1, self.height()), 0, 1)
         return clamp(x / max(1, self.width()), 0, 1)
 
+    def _icon_at(self, pos) -> bool:
+        if self.vertical:
+            return pos.y() >= self.height() - self.width() * 0.9
+        return pos.x() < self.height() * 0.9
+
     def mousePressEvent(self, e):
-        if e.position().x() < self.height() * 0.9:
+        if self._icon_at(e.position()):
             self._icon_press = True
             return
         self._icon_press = False
         self.dragging = True
-        self.value = self._val_at(e.position().x())
+        self.value = self._val_at(e.position().x(), e.position().y())
         self.shown.to(self.value)
         self._kick()
         self.moved.emit(self.value)
 
     def mouseMoveEvent(self, e):
         if self.dragging:
-            self.value = self._val_at(e.position().x())
+            self.value = self._val_at(e.position().x(), e.position().y())
             self.shown.to(self.value)
             self._kick()
             self.moved.emit(self.value)
@@ -773,7 +781,7 @@ class Slider(QtWidgets.QWidget, Themed):
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        rad = r.height() / 2
+        rad = min(r.width(), r.height()) / 2
         path = QtGui.QPainterPath()
         path.addRoundedRect(r, rad, rad)
         # CTRL_GLASS: 控制页模块用液态玻璃
@@ -782,6 +790,29 @@ class Slider(QtWidgets.QWidget, Themed):
         else:
             glass_surface(p, r, rad, boost=0.10)
         v = clamp(self.shown.x, 0, 1)
+        if self.vertical:
+            if v > 0:
+                fh = max(r.width(), r.height() * v)
+                fr = QtCore.QRectF(r.x(), r.bottom() - fh, r.width(), fh)
+                fp = QtGui.QPainterPath()
+                fp.addRoundedRect(fr, rad, rad)
+                if getattr(self, "thick", False):
+                    thick_surface(p, fr, rad, primary=True)
+                else:
+                    p.fillPath(fp, theme.fill())
+            # SLIDER_VERTICAL: 竖向胶囊滑块——底部图标、顶部数值；从下往上填充
+            icon_h = r.width() * 1.05
+            icon_rect = QtCore.QRectF(r.x(), r.bottom() - icon_h, r.width(), icon_h)
+            icon_px = min(20, max(14, round(r.width() * 0.32)))
+            p.setFont(icon_font(icon_px))
+            covers_icon = v * r.height() > icon_h * 0.55
+            p.setPen(QtGui.QColor(30, 30, 34) if covers_icon else theme.text(0.85))
+            p.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, self.glyph)
+            txt = self.label or f"{round(v * 100)}"
+            p.setFont(ui_font(min(16, max(11.5, round(r.width() * 0.26))), W.Medium, num=True))
+            p.setPen(QtGui.QColor(30, 30, 34, 170) if v > 0.78 else theme.text2())
+            p.drawText(QtCore.QRectF(r.x(), r.y() + 14, r.width(), 26), Qt.AlignmentFlag.AlignCenter, txt)
+            return
         if v > 0:
             fw = max(r.height(), r.width() * v)
             fr = QtCore.QRectF(r.x(), r.y(), fw, r.height())

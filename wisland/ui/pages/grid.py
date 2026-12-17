@@ -1,32 +1,79 @@
 # -*- coding: utf-8 -*-
-"""网格页：按大鹏 UI 规则排布三档容器（圆点 / 胶囊 / 卡片）。"""
+"""工作台（原网格页）：自定义功能面板，容器按大对齐单位排布并支持拖动换位。"""
 from __future__ import annotations
 
-from PySide6 import QtCore, QtWidgets
+import math
+
+from PySide6 import QtCore
 
 from ...core.config import cfg
 from ..theme import G, W, icon_font, theme, ui_font
-from ..containers import button_path, capsule_path, card_path
-from ..widgets import Hoverable, hbox, painter, vbox
+from ..containers import (BIG_GAP_CELLS, BIG_PITCH_CELLS, big_span, button_path, capsule_path, card_path)
+from ..widgets import Hoverable, painter
 from .base import Page
 
 Qt = QtCore.Qt
 
 # 与 ui/island.py 的 PAD 保持一致：content 自带 12px 内边距，
-# 网格页横向补 step-PAD，使按钮到整个展开页边缘正好 1 格。
+# 工作台横向补 step-PAD，使容器到整个展开页边缘正好 1 格。
 PAD = 12
 
 
 class GridTile(Hoverable):
-    """一格间距体系下的按钮容器：圆点 3x3 / 胶囊 7x3 / 卡片 7x7。"""
+    """工作台容器：按钮 3×3 / 胶囊 7×3 / 卡片 7×7；可按住拖动换位。"""
+    DRAG_THRESHOLD = 4  # DRAG_TILE: 超过该像素位移才算拖动，避免误触
+
     def __init__(self, glyph: str, label: str = "", units: tuple[int, int] = (3, 3),
-                 tip: str = "", parent=None):
+                 tip: str = "", tid: str = "", parent=None):
         super().__init__(parent)
         self.glyph = glyph
         self.label = label
         self.units = units
+        self.tid = tid
+        self.moved_cb = None
+        self.drag_cb = None
+        self._drag_start = None
+        self._drag_origin = None
+        self._dragging = False
         if tip:
             self.setToolTip(tip)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._drag_start = e.globalPosition().toPoint()
+            self._drag_origin = self.pos()
+            self._dragging = False
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag_start is not None and (e.buttons() & Qt.MouseButton.LeftButton):
+            d = e.globalPosition().toPoint() - self._drag_start
+            if not self._dragging and (abs(d.x()) > self.DRAG_THRESHOLD or abs(d.y()) > self.DRAG_THRESHOLD):
+                self._dragging = True
+                self.raise_()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._dragging:
+                self.move(self._drag_origin + d)
+                if self.drag_cb is not None:
+                    self.drag_cb(self)  # YIELD_OVERLAP: 拖动中实时检测重叠，让下方容器让位
+                e.accept()
+                return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag_start is not None and e.button() == Qt.MouseButton.LeftButton:
+            was_drag = self._dragging
+            self._drag_start = None
+            self._dragging = False
+            if was_drag:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self._press.to(0)
+                self._kick()
+                if self.moved_cb is not None:
+                    self.moved_cb(self)
+                e.accept()
+                return
+        super().mouseReleaseEvent(e)
 
     def paintEvent(self, e):
         p = painter(self)
@@ -60,53 +107,248 @@ class GridTile(Hoverable):
 
 
 class GridPage(Page):
-    key, glyph, title, height = "grid", G.APPS, "网格", 340
+    key, glyph, title, height = "grid", G.APPS, "工作台", 300  # WORKBENCH_NAME: 原「网格」页改名为工作台
+    WORKBENCH_BIG_ROWS = 4   # 工作台大单位可用行数上限（4 行 = 15 格）
 
     def __init__(self, ctx=None):
         super().__init__(ctx)
         self.tiles: list[GridTile] = []
+        self._pos: dict[str, list[int]] = {}   # 大对齐单位坐标（1 单位 = 3×3 格，单位间间隔 1 格）
         self._build()
 
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
 
-    def _tile(self, glyph, label, units, tip):
-        t = GridTile(glyph, label, units, tip)
+    def _tile(self, glyph, label, units, tip, tid, pos):
+        t = GridTile(glyph, label, units, tip, tid, parent=self)
+        t.moved_cb = self._on_tile_moved
+        t.drag_cb = self._on_tile_drag
         self.tiles.append(t)
+        self._pos[tid] = list(pos)
         return t
 
+    def _span(self, tile: GridTile) -> tuple[int, int]:
+        """容器占几个大对齐单位：按钮 1×1，胶囊 2×1，卡片 2×2。"""
+        return big_span(tile.units[0]), big_span(tile.units[1])
+
     def _build(self):
-        step = self._grid_step()
         dots = [G.PLAY, G.MUSIC, G.CHECK, G.ADD, G.BELL, G.IMAGE, G.MONITOR, G.CHAT]
         caps = [(G.PULSE, "状态"), (G.CHAT, "对话"), (G.SNIP, "截图"), (G.BOLT, "快捷")]
         cards = [(G.HOME, "主页"), (G.STOCK, "行情"), (G.CLOUD, "天气"), (G.GEAR, "设置")]
 
-        row1 = hbox(*[self._tile(g, "", (3, 3), "按钮 3×3（正圆）") for g in dots], spacing=step)
-        row2 = hbox(*[self._tile(g, t, (7, 3), "胶囊 3×7（横向）") for g, t in caps], spacing=step)
-        row3 = hbox(*[self._tile(g, t, (7, 7), "卡片 7×7（G2 圆角）") for g, t in cards], spacing=step)
+        # WORKBENCH_BIG_UNIT: 默认排布按大对齐单位（3×3 格 + 1 格间隔）确定
+        # 按钮行：1×1 单位；胶囊行：2×1 单位；卡片行：2×2 单位
+        for i, g in enumerate(dots):
+            self._tile(g, "", (3, 3), "按钮 3×3（正圆）· 可拖动", f"dot{i}", (i, 0))
+        for i, (g, t) in enumerate(caps):
+            self._tile(g, t, (7, 3), "胶囊 3×7（横向）· 可拖动", f"cap{i}", (i * 2, 1))
+        for i, (g, t) in enumerate(cards):
+            self._tile(g, t, (7, 7), "卡片 7×7（G2 圆角）· 可拖动", f"card{i}", (i * 2, 2))
 
-        # 三行之间严格 1 格；左右/上下留白由 _snap_grid 按真实起点算成整数格
-        # TOP4: 顶部留白交给 island 统一内缩（4 格），这里顶部写 0
-        lay = vbox(row1, row2, row3, spacing=step, margins=(max(0, step - PAD), 0, max(0, step - PAD), step))
-        self.setLayout(lay)
+        # WORKBENCH_LAYOUT: 读取拖动后保存的大单位坐标；
+        # 旧版（ver < 2）存的是格坐标，迁移时换算成最近的大单位坐标并立即写回
+        saved = cfg.get("workbench.layout", {}) or {}
+        try:
+            ver = int(cfg.get("workbench.layout_ver", 1) or 1)
+        except Exception:  # noqa: BLE001
+            ver = 1
+        if isinstance(saved, dict):
+            for t in self.tiles:
+                p = saved.get(t.tid)
+                if isinstance(p, (list, tuple)) and len(p) == 2:
+                    try:
+                        c, r = int(p[0]), int(p[1])
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if ver < 2:
+                        c = math.floor(c / BIG_PITCH_CELLS + 0.5)
+                        r = math.floor(r / BIG_PITCH_CELLS + 0.5)
+                    self._pos[t.tid] = [c, r]
+        if ver < 2:
+            cfg.set("workbench.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
+            cfg.set("workbench.layout_ver", 2)
+        self._apply_geometry()
+        self._update_height()
+
+    def _origin_x(self, step: int) -> int:
+        return max(0, step - PAD)
+
+    def _pitch(self, step: int) -> int:
+        """大对齐单位步距：3×3 格 + 1 格间隔 = 4 格（默认 80px）。"""
+        return BIG_PITCH_CELLS * step
+
+    def _bounds(self, step: int) -> tuple[int, int]:
+        """可用大对齐单位列数 / 行数（页面宽高先按格取整，再按 3×3+间隔1 取整）。"""
+        w = 0
+        if self.island is not None:
+            try:
+                w = int(self.island.expand_width()) - 24   # 内容区左右各 12px PAD
+            except Exception:  # noqa: BLE001
+                w = 0
+        if w < 200:
+            try:
+                w = max(200, int(cfg.get("island.expand_width", 660)) - 24)
+            except Exception:  # noqa: BLE001
+                w = 796
+        cols_cells = max(1, (w - 2 * self._origin_x(step)) // step)
+        big_cols = max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS)
+        return big_cols, self.WORKBENCH_BIG_ROWS
+
+    def _rows_needed(self, extra_rows: int = 0) -> int:
+        rows = extra_rows
         for t in self.tiles:
-            t.setFixedSize(step * t.units[0], step * t.units[1])
+            row = int(self._pos.get(t.tid, [0, 0])[1])
+            rows = max(rows, row + self._span(t)[1])
+        return max(1, min(self.WORKBENCH_BIG_ROWS, rows))
+
+    def _update_height(self):
+        """WORKBENCH_FIT: 页面高度严格等于容器占据的最大大单位行数（与内容自适应规则一致）。"""
+        st = self._grid_step()
+        self.set_height((self._rows_needed() * BIG_PITCH_CELLS - 1) * st)
+
+    @staticmethod
+    def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+        ac, ar, aw, ah = a
+        bc, br, bw, bh = b
+        return not (ac + aw <= bc or bc + bw <= ac or ar + ah <= br or br + bh <= ar)
+
+    def _nearest_free(self, span: tuple[int, int], from_c: int, from_r: int,
+                      occupied: list[tuple[int, int, int, int]], cols: int, rows: int) -> tuple[int, int] | None:
+        """YIELD_OVERLAP: 找离原位置最近的空闲大单位落点（不越界、不与占用矩形相交）。"""
+        sc, sr = span
+        best, best_d = None, None
+        for r in range(0, max(0, rows - sr) + 1):
+            for c in range(0, max(0, cols - sc) + 1):
+                rect = (c, r, sc, sr)
+                if any(self._overlap(rect, o) for o in occupied):
+                    continue
+                d = (c - from_c) ** 2 + (r - from_r) ** 2
+                if best_d is None or d < best_d:
+                    best, best_d = (c, r), d
+        return best
+
+    def _stop_anim(self, tile: GridTile):
+        anim = getattr(tile, "_pos_anim", None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            tile._pos_anim = None
+
+    def _apply_geometry(self):
+        """WORKBENCH_GRID: 容器按大对齐单位坐标绝对定位，四边落在网格线与 3×3 大单位上。"""
+        step = self._grid_step()
+        ox = self._origin_x(step)
+        pitch = self._pitch(step)
+        cols, rows = self._bounds(step)
+        occupied: list[tuple[int, int, int, int]] = []
+        for t in self.tiles:
+            self._stop_anim(t)
+            uc, ur = t.units
+            t.setFixedSize(step * uc, step * ur)
+            sc, sr = self._span(t)
+            col, row = self._pos.get(t.tid, [0, 0])
+            col = max(0, min(int(col), cols - sc))
+            row = max(0, min(int(row), rows - sr))
+            rect = (col, row, sc, sr)
+            if any(self._overlap(rect, o) for o in occupied):
+                spot = self._nearest_free((sc, sr), col, row, occupied, cols, rows)
+                if spot is not None:
+                    col, row = spot
+                    rect = (col, row, sc, sr)
+            occupied.append(rect)
+            self._pos[t.tid] = [col, row]
+            t.move(ox + col * pitch, row * pitch)
+
+    def _snap_macro(self, tile: GridTile) -> tuple[int, int]:
+        """拖动中的容器按当前位置就近吸附出的大单位坐标。"""
+        step = self._grid_step()
+        ox = self._origin_x(step)
+        pitch = self._pitch(step)
+        cols, rows = self._bounds(step)
+        sc, sr = self._span(tile)
+        col = math.floor((tile.x() - ox) / pitch + 0.5)
+        row = math.floor(tile.y() / pitch + 0.5)
+        return max(0, min(col, cols - sc)), max(0, min(row, rows - sr))
+
+    def _place_tile(self, tile: GridTile, col: int, row: int, animate: bool):
+        """把容器放到大单位坐标；animate=True 时用位置动画滑过去。"""
+        self._pos[tile.tid] = [col, row]
+        step = self._grid_step()
+        x = self._origin_x(step) + col * self._pitch(step)
+        y = row * self._pitch(step)
+        self._stop_anim(tile)
+        if not animate or tile.pos() == QtCore.QPoint(x, y):
+            tile.move(x, y)
+            return
+        anim = QtCore.QPropertyAnimation(tile, b"pos", self)
+        anim.setDuration(200)  # YIELD_ANIM: 让位动画 200ms
+        anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        anim.setStartValue(tile.pos())
+        anim.setEndValue(QtCore.QPoint(x, y))
+        tile._pos_anim = anim
+        anim.start()
+
+    def _yield_overlaps(self, drag_tile: GridTile, animate: bool = True) -> bool:
+        """YIELD_OVERLAP: 被拖动容器压到的其它容器自动挪到最近空闲大单位并播放让位动画。"""
+        step = self._grid_step()
+        cols, rows = self._bounds(step)
+        dc, dr = self._snap_macro(drag_tile)
+        dw, dh = self._span(drag_tile)
+        drag_rect = (dc, dr, dw, dh)
+        moved = False
+        for t in self.tiles:
+            if t is drag_tile:
+                continue
+            pos = self._pos.get(t.tid, [0, 0])
+            sw, sh = self._span(t)
+            rect = (int(pos[0]), int(pos[1]), sw, sh)
+            if not self._overlap(rect, drag_rect):
+                continue
+            occupied = [drag_rect]
+            for o in self.tiles:
+                if o is drag_tile or o is t:
+                    continue
+                op = self._pos.get(o.tid, [0, 0])
+                ow, oh = self._span(o)
+                occupied.append((int(op[0]), int(op[1]), ow, oh))
+            spot = self._nearest_free((sw, sh), rect[0], rect[1], occupied, cols, rows)
+            if spot is not None and spot != (rect[0], rect[1]):
+                self._place_tile(t, spot[0], spot[1], animate)
+                moved = True
+        return moved
+
+    def _save_layout(self):
+        cfg.set("workbench.layout", {k: list(v) for k, v in self._pos.items()})
+
+    def _on_tile_drag(self, tile: GridTile):
+        self._yield_overlaps(tile, animate=True)
+        col, row = self._snap_macro(tile)
+        need = max(self._rows_needed(), row + self._span(tile)[1])
+        h = (min(self.WORKBENCH_BIG_ROWS, need) * BIG_PITCH_CELLS - 1) * self._grid_step()
+        if h > int(self.height):
+            self.set_height(h)
+
+    def _on_tile_moved(self, tile: GridTile):
+        """拖动结束：就近吸附到大单位格点，确认让位完成并保存位置。"""
+        step = self._grid_step()
+        ox = self._origin_x(step)
+        pitch = self._pitch(step)
+        col, row = self._snap_macro(tile)
+        self._stop_anim(tile)
+        tile.move(ox + col * pitch, row * pitch)
+        self._pos[tile.tid] = [col, row]
+        self._yield_overlaps(tile, animate=True)
+        self._save_layout()
+        self._update_height()
+
+    def on_show(self):
+        super().on_show()
+        self._apply_geometry()
 
     def showEvent(self, e):
         super().showEvent(e)
-        QtCore.QTimer.singleShot(0, self._snap_grid)
+        QtCore.QTimer.singleShot(0, self._apply_geometry)
 
-    def _snap_grid(self):
-        """纵向吸附：把第一行按钮顶边压到网格线上；横向已由 margins(step-PAD) 精确对齐。"""
-        target = getattr(getattr(self, "island", None), "content", None)
-        if target is None or not self.tiles:
-            return
-        step = self._grid_step()
-        cur = self.tiles[0].mapTo(target, QtCore.QPoint(0, 0))
-        dy = (-cur.y()) % step
-        if dy > step / 2:
-            dy -= step
-        if not dy:
-            return
-        m = self.layout().contentsMargins()
-        self.layout().setContentsMargins(m.left(), max(0, m.top() + dy), m.right(), m.bottom())
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        QtCore.QTimer.singleShot(0, self._apply_geometry)
