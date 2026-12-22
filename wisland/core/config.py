@@ -22,6 +22,7 @@ DEFAULTS: dict = {
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
+        "page_order": [],           # PAGE_ORDER: 功能中心拖动排序后的页面 key 顺序；空 = 默认顺序
         "theme": "auto",            # auto / light / dark
         "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏灵动岛
         "hover_expand_ms": 120,
@@ -67,6 +68,7 @@ DEFAULTS: dict = {
         "toggle": "Ctrl+Alt+I",
         "translate": "Ctrl+Alt+J",
         "clipboard": "Ctrl+Alt+V",
+        "station": "Ctrl+Alt+S",   # STATION_ENTRY: 打开/收起文件中转站页
     },
     "media": {
         "auto_show": True,           # 开始播放时收起态自动切到音乐（暂停 8 秒后切回）
@@ -154,6 +156,9 @@ DEFAULTS: dict = {
     },
     "workbench": {"layout": {}},   # WORKBENCH_LAYOUT: 工作台容器位置；layout_ver>=2 时存 3×3+间隔1 的大单位坐标
     "controls": {"layout": {}},    # CTL_LAYOUT: 控制页容器位置（大对齐单位坐标）{"vol/bri/card/wifi/bt/proxy/tun": [列, 行]}
+    "station": {"drag_action": "copy",   # STATION_DROP_ACTION: 文件拖入中转站的动作 copy / move
+                "warn_count": 20,        # STATION_WARN: 条目达到该数量时提示清理（不自动删除）
+                "min_free_gb": 1.0},     # STATION_MIN_FREE: 写入前需保留的磁盘剩余空间（GB）
     "clipboard": {"max": 10},      # 只保留最近 10 条（置顶的不计）
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},

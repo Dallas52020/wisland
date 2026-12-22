@@ -155,6 +155,7 @@ def main():
     from .ui.pages.usage import UsagePage
     from .ui.pages.record import RecordPage
     from .ui.pages.grid import GridPage
+    from .ui.pages.station import FileStationPage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -189,13 +190,25 @@ def main():
     ctx.learn = LearnService()
     from .services.chat import ChatService
     ctx.chat = ChatService()
+    from .services.station import StationService
+    ctx.station = StationService()   # STATION_SERVICE: 文件中转站暂存服务
     ctx.actions = Actions(ctx)
     ctx.notify.opener = lambda path: ctx.windows.open_or_focus(path)
     ctx.windows.notice.connect(lambda t: ctx.island and ctx.island.activity({"glyph": _G().MESSAGE, "title": t}, 5.0))
     ctx.island = None
 
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
-             ClipboardPage(ctx), TranslatePage(ctx), UsagePage(ctx), RecordPage(ctx), GridPage(ctx)]
+             ClipboardPage(ctx), TranslatePage(ctx), UsagePage(ctx), RecordPage(ctx), GridPage(ctx),
+             FileStationPage(ctx)]
+
+    def _apply_page_order():
+        """PAGE_ORDER: 按功能中心保存的排序重排导航页面；新页面追加在末尾。"""
+        order = cfg.get("island.page_order") or []
+        if isinstance(order, list) and order:
+            rank = {str(k): i for i, k in enumerate(order)}
+            pages.sort(key=lambda p: rank.get(p.key, len(rank)))
+
+    _apply_page_order()
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages
 
@@ -395,6 +408,8 @@ def main():
             ctx.actions.translate_clipboard()
         elif name == "clipboard":
             island.toggle("clip")
+        elif name == "station":
+            island.toggle("station")
     island.hotkey.connect(on_hotkey)
 
     # ---------------- 菜单 / 托盘 ----------------
@@ -417,8 +432,17 @@ def main():
         else:
             island.refresh_pages()
 
+    def reorder_pages(keys):
+        """PAGE_ORDER: 功能中心拖动排序后保存并即时更新导航栏。"""
+        keys = [str(k) for k in (keys or [])]
+        rank = {k: i for i, k in enumerate(keys)}
+        pages.sort(key=lambda p: rank.get(p.key, len(rank)))
+        cfg.set("island.page_order", [p.key for p in pages])
+        island.refresh_pages()
+
     def reload_cfg():
         cfg.load()
+        _apply_page_order()
         apply_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
         island.register_hotkeys()
@@ -544,6 +568,7 @@ def main():
         "get_pages": lambda: [(p.key, p.title) for p in pages],
         "is_page_on": lambda k: k in island.nav.keys(),
         "page": lambda k, on: set_page_enabled(k, on),
+        "reorder_pages": reorder_pages,
         "get_edge_strip": lambda: island.edge_strip,
         "edge_strip": lambda on: island.set_edge_strip(on),
         "get_passthrough": lambda: island.passthrough(),
@@ -577,6 +602,8 @@ def main():
                                   P["home"].pet.update(), island.update()),
         "grid_on": lambda on: (cfg.set("dev.grid_on", bool(on)),
                                island.set_grid(bool(on), int(cfg.get("dev.grid_step", 20)))),
+        "get_station_action": lambda: str(cfg.get("station.drag_action", "copy") or "copy"),
+        "station_action": lambda a: cfg.set("station.drag_action", "move" if a == "move" else "copy"),
         "get_grid_step": lambda: int(cfg.get("dev.grid_step", 20)),
         "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
                                 island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),

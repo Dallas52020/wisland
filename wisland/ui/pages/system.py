@@ -84,6 +84,7 @@ class CtlCard(LargeCard):
 
 class ControlsPage(Page):
     key, glyph, title, height = "ctl", G.SLIDERS, "控制", 180
+    auto_fit = False         # 控制页拖动容器期间由 _ensure_drag_height/_update_height 精确控制高度
     CTL_DRAG_THRESHOLD = 4   # CTL_DRAG: 超过该像素位移才算拖动
     CTL_BIG_ROWS = 4         # CTL_BIG_ROWS: 大单位可用行数上限（4 行 = 15 格 = 300px）
     # 各容器的格尺寸（宽, 高）与默认大单位坐标

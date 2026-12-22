@@ -170,7 +170,8 @@ class ClipboardPage(Page):
         self.setLayout(vbox(hbox(None, clear, margins=(0, 0, max(0, _st - 12), 0)), (self.sc, 1), spacing=6))
         ctx.clipboard.changed.connect(self._changed)
         self._dirty = True
-        self.height = self._page_h() if ctx.clipboard.items() else 150      # 打开时直接用对的高度
+        self._shown_n = len(ctx.clipboard.items())  # PAGE_AUTO_FIT: 实际条目数决定可见行数
+        self.height = self.content_height()
         self._just = None
         # CLIP_18x18_FIX
 
@@ -181,12 +182,20 @@ class ClipboardPage(Page):
             _v = 20
         return max(4, min(64, _v))
 
+    def content_height(self) -> int:
+        """PAGE_AUTO_FIT: 按实际条目行数计算高度（最多显示 2 行，1–2 条 1 行、3–4 条 2 行、空为最小高度）。"""
+        return self._page_h()
+
     def _page_h(self) -> int:
-        # CLIP_2ROWS: 刚好装下两行卡片（2 列 × 2 行 = 4 个）：两行卡片 + 1 格行间距
+        # CLIP_2ROWS: 最多两行卡片（2 列 × 2 行 = 4 个）：两行卡片 + 1 格行间距
         st = self._step()
-        cards_2rows = st * 7 * 2 + st
+        n = max(0, int(getattr(self, "_shown_n", 0)))
+        if n <= 0:
+            return int(self.fit_min)
+        rows = min(2, max(1, (n + 1) // 2))
+        cards = rows * st * 7 + (rows - 1) * st
         grid_pad = (st - 6) + st      # 网格容器上下边距，与 ContentsMargins 一致
-        return cards_2rows + grid_pad + st * 2
+        return st * 2 + 6 + cards + grid_pad    # 顶部清空行 + 间距 6 + 卡片区
 
     def _changed(self):
         self._dirty = True
@@ -209,6 +218,7 @@ class ClipboardPage(Page):
             row.clicked.connect(lambda iid=iid, row=row: self._copy(iid, row))
             row.pin_toggled.connect(lambda iid=iid, it=item: self.ctx.clipboard.pin(iid, not it.get("pinned")))
             row.delete_clicked.connect(lambda iid=iid: self.ctx.clipboard.remove(iid))
+            row.right_clicked.connect(lambda item=item: self._item_menu(item))  # STATION_CLIP_INTEROP
             self.list.addWidget(row, n // 2, n % 2)
             if self._just and self._just[0] == iid and time.monotonic() - self._just[1] < 0.9:
                 row.mark_copied()
@@ -216,13 +226,44 @@ class ClipboardPage(Page):
         self.list.setRowStretch(max(1, (n + 1) // 2), 1)
         self.sc.setVisible(n > 0)
         self.clear_btn.setVisible(n > 0)
-        self.set_height(self._page_h() if n > 0 else 150)        # 没有内容时回到默认高度
+        self._shown_n = n
+        self.set_height(self.content_height())        # PAGE_AUTO_FIT: 高度随实际内容行数变化
 
     def _copy(self, iid, row):
         """点击 = 复制到剪贴板（不粘贴）。"""
         self._just = (iid, time.monotonic())
         row.mark_copied()
         self.ctx.clipboard.copy(iid)
+
+    def _item_menu(self, item: dict):
+        """STATION_CLIP_INTEROP: 剪贴板条目右键「存入中转站」。"""
+        from .system import styled_menu
+        m = styled_menu(self)
+        a = m.addAction("存入中转站")
+        a.triggered.connect(lambda item=item: self._to_station(item))
+        isl = getattr(self.ctx, "island", None)
+        if isl is not None:
+            isl.locks.add("menu")
+            m.aboutToHide.connect(lambda: isl.locks.discard("menu"))
+        m.popup(QtGui.QCursor.pos())
+
+    def _to_station(self, item: dict):
+        svc = getattr(self.ctx, "station", None)
+        if svc is None:
+            return
+        isl = getattr(self.ctx, "island", None)
+        try:
+            res = svc.add_clipboard_item(item)
+        except Exception as e:  # noqa: BLE001
+            if isl is not None:
+                isl.activity({"glyph": G.CLIP, "title": "存入中转站失败", "sub": str(e)[:60]}, 3.0)
+            return
+        if isinstance(res, dict) and res.get("errors"):
+            if isl is not None:
+                isl.activity({"glyph": G.CLIP, "title": "存入中转站失败", "sub": str(res["errors"][0])[:60]}, 3.2)
+        elif res is not None:
+            if isl is not None:
+                isl.activity({"glyph": G.CHECK, "title": "已存入中转站"}, 2.0)
 
     def on_show(self):
         super().on_show()

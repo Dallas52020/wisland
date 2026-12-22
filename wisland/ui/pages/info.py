@@ -749,7 +749,7 @@ class WeatherCard(Hoverable):
 
 class WeatherPage(Page):
     key, glyph, title, height = "weather", G.CLOUD, "天气", 220
-    auto_fit = False  # WEATHER_FIT: 页面高度由绝对定位内容按大单位行数决定
+    auto_fit = True   # PAGE_AUTO_FIT: 通用内容高度检测（绝对定位内容底边）
 
     def __init__(self, ctx):
         super().__init__(ctx)

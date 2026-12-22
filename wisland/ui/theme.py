@@ -23,6 +23,7 @@ class G:
     PULSE = "\uE9D9"
     CLIP = "\uE77F"
     COPY = "\uE8C8"
+    STATION = "\uE8B7"   # 文件夹 / 文件中转站（STATION_ENTRY）
     TRANSLATE = "\uF2B7"
     VOLUME = "\uE767"
     VOLUME_LOW = "\uE995"

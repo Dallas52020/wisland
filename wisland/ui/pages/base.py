@@ -11,7 +11,7 @@ class Page(QtWidgets.QWidget):
     glyph = ""
     title = "页面"
     height = 300
-    auto_fit = False          # CARD_FIT: 打开后页面高度跟着卡片实际占位收放
+    auto_fit = True           # PAGE_AUTO_FIT: 页面默认自动检测内容所占空间并收放高度
     fit_min = 60              # CARD_FIT: 收起的下限（px）
     fit_pad = 0               # CARD_FIT: 底部不再额外留白，容器紧贴卡片
 
@@ -26,6 +26,11 @@ class Page(QtWidgets.QWidget):
         t.setInterval(320)
         t.timeout.connect(self.sync_height)
         self._fit_timer = t
+        # PAGE_AUTO_FIT: 页面显示期间定期复测内容占用，内容变化即自动调整页面高度
+        w = QtCore.QTimer(self)
+        w.setInterval(350)
+        w.timeout.connect(self.sync_height)
+        self._fit_watch = w
 
     def preferred_height(self) -> int:
         return self.height
@@ -88,15 +93,28 @@ class Page(QtWidgets.QWidget):
             if self.island is not None:
                 self.island.page_size_changed()
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.auto_fit:
+            QtCore.QTimer.singleShot(0, self.sync_height)
+            if getattr(self, "_fit_timer", None) is not None:
+                self._fit_timer.start()
+
     def on_show(self):
         self.active = True
-        if self.auto_fit and getattr(self, "_fit_timer", None) is not None:
-            self._fit_timer.start()
+        if self.auto_fit:
+            self.sync_height()
+            if getattr(self, "_fit_timer", None) is not None:
+                self._fit_timer.start()
+            if getattr(self, "_fit_watch", None) is not None and not self._fit_watch.isActive():
+                self._fit_watch.start()
 
     def on_hide(self):
         self.active = False
         if getattr(self, "_fit_timer", None) is not None:
             self._fit_timer.stop()
+        if getattr(self, "_fit_watch", None) is not None:
+            self._fit_watch.stop()
 
     def want_focus(self):
         if self.island is not None:

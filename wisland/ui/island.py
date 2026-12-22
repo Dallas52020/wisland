@@ -243,6 +243,9 @@ class Island(QtWidgets.QWidget):
     mode_changed = QtCore.Signal(str)
 
     play_pause_requested = QtCore.Signal()      # 收起态音乐视图的播放 / 暂停键
+    # PAGE_HEIGHT_SMOOTH: 页面高度调整用临界阻尼弹簧（非线性缓出、无回弹），动画期间帧率封顶 60fps 防卡顿
+    PAGE_H_STIFF = 200.0
+    PAGE_H_RATIO = 1.0
 
     def __init__(self, pages: list, peak_fn=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
@@ -251,6 +254,10 @@ class Island(QtWidgets.QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)   # STATION_DROP: 接收外部文件拖入（收起态自动展开到中转站）
+        _app = QtWidgets.QApplication.instance()
+        if _app is not None:
+            _app.installEventFilter(self)   # STATION_DROP_ROUTE: 子控件上的拖放事件统一转到岛处理
         self.resize(self._win_w(), WIN_H)  # 窗口宽度跟随可调展开宽度
         self.peak_fn = peak_fn or (lambda: 0.0)
 
@@ -293,6 +300,8 @@ class Island(QtWidgets.QWidget):
         self._out_since = None
         self._press: QtCore.QPointF | None = None
         self._outside_prev = False
+        self._drop_auto = False          # STATION_DROP: 本次展开是否由外部文件拖入触发
+        self._drop_gp = None             # STATION_DROP_ZONE: 最近一次文件拖放事件的全局坐标
         self._page_fillet_lock = False   # 切页期间锁住上沿液桥圆角
         self._corner_radius = float(cfg.get("island.corner_radius", 30))  # 岛体四角圆角上限（设置窗可调）
         self._fs_hidden = False
@@ -411,7 +420,7 @@ class Island(QtWidgets.QWidget):
     # ================================================================ 展开 / 收起
     def expanded_size(self) -> tuple[float, float]:
         """打开时的尺寸（按上次停留的页面的高度）。"""
-        pg = self.pages[self.stack.currentIndex()]
+        pg = self.stack.currentWidget()   # PAGE_ORDER_FIX: 页面列表可重排，不能再用 stack 索引去取 pages
         # TOP4: 顶部内缩量等量加到总高，页面自身可用高度不变
         # # NAV_GAP: 导航栏距黑色上沿留 1 格：底部内距 + 导航上方留白 + 导航 + 页面顶部内缩 + 页面高
         _step = self._grid_step_px()
@@ -614,7 +623,7 @@ class Island(QtWidgets.QWidget):
             self.content.setGeometry(self._content_rect(tw, th))   # 先隐藏，形状长大后再显示
             if self.passthrough():
                 self._apply_passthrough()
-            self._defer_show(self.pages[self.stack.currentIndex()])
+            self._defer_show(self.stack.currentWidget())
             self.expanded_changed.emit(True)
         self._kick()
 
@@ -629,7 +638,7 @@ class Island(QtWidgets.QWidget):
         if self.passthrough():
             self._apply_passthrough()
         self.locks.discard("pin")
-        self.pages[self.stack.currentIndex()].on_hide()
+        self.stack.currentWidget().on_hide()
         if cfg.get("island.last_tab") != self._page_key:
             cfg.set("island.last_tab", self._page_key)          # 下次（包括重启后）打开仍是这一页
         self.expanded_changed.emit(False)
@@ -658,32 +667,36 @@ class Island(QtWidgets.QWidget):
         if key not in keys:
             return
         old = self.stack.currentIndex()
-        i = self.stack.indexOf(self.page_by_key[key])
+        old_pg = self.stack.currentWidget()   # PAGE_ORDER_FIX: 用当前控件而不是 pages[索引]
+        pg = self.page_by_key[key]
+        i = self.stack.indexOf(pg)
         self._page_key = key
         self.nav.set_current(key)
         if i != old:
-            if self.expanded:
-                self.pages[old].on_hide()
+            if self.expanded and old_pg is not None:
+                old_pg.on_hide()
             self.stack.setCurrentIndex(i)
             if self.expanded:
-                self._defer_show(self.pages[i])
+                self._defer_show(pg)
         if self.expanded:
             w, h = self.target_size()
             if i != old:
                 self._page_fillet_lock = True   # 切页：只让下沿动画，上沿两角保持静止
             self.sw.to(w, 440, 0.6)
-            self.sh.to(h, 440, 0.6)
+            self.sh.to(h, self.PAGE_H_STIFF, self.PAGE_H_RATIO)
         self._kick()
 
     def _defer_show(self, pg):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
-        QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
+        QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.stack.currentWidget() is pg else None)
 
     def page_size_changed(self):
-        """页面内容高度变化时由页面调用。"""
+        """页面内容高度变化时由页面调用：使用慢速临界阻尼弹簧（无回弹）。"""
         if self.expanded:
             w, h = self.target_size()
-            self.sh.to(h, 440, 0.62)
+            if abs(self.sh.target - h) < 0.5:
+                return
+            self.sh.to(h, self.PAGE_H_STIFF, self.PAGE_H_RATIO)
             self._kick()
 
     def activity(self, act: dict, duration: float = 2.4):
@@ -708,7 +721,7 @@ class Island(QtWidgets.QWidget):
             self.content.hide()
             self.release_focus()
             self.locks.discard("pin")
-            self.pages[self.stack.currentIndex()].on_hide()
+            self.stack.currentWidget().on_hide()
             self.expanded_changed.emit(False)
             # 收成胶囊，中心向鼠标靠拢
             c = QtCore.QPointF(gpos)
@@ -914,7 +927,11 @@ class Island(QtWidgets.QWidget):
             # 只有常态动画：表情 / 音乐律动 / 提醒时按屏幕刷新率，空闲（只有圆角呼吸）时 30fps
             self.timer.setInterval(self._frame_ms() if self.compact.busy() else 33)
         else:
-            self.timer.setInterval(self._frame_ms())
+            iv = self._frame_ms()
+            if self.expanded and self.sw.rest and not self.sh.rest:
+                # PAGE_HEIGHT_SMOOTH: 仅高度在变化时把帧率限制在 60fps，降低每帧遮罩/内容重绘压力
+                iv = max(16, iv)
+            self.timer.setInterval(iv)
 
     # ================================================================ 形状计算
     def _nearest_edge(self, body: QtCore.QRectF) -> tuple[str, float]:
@@ -1331,6 +1348,137 @@ class Island(QtWidgets.QWidget):
                 self._place_nav()
             self._sync_page_inset()
             self.page_size_changed()
+
+    # ================================================================ 外部文件拖入（STATION_DROP）
+    def _station_drop_action(self) -> QtCore.Qt.DropAction:
+        """STATION_DROP_ACTION: 读取设置页配置的拖入动作（copy / move）。"""
+        act = str(cfg.get("station.drag_action", "copy") or "copy").lower()
+        return QtCore.Qt.DropAction.MoveAction if act == "move" else QtCore.Qt.DropAction.CopyAction
+
+    def _apply_drop_action(self, ev, allow_move: bool = True):
+        want = self._station_drop_action()
+        if want == QtCore.Qt.DropAction.MoveAction and not allow_move:
+            # 返回 Copy 给拖动源，Move 由中转站入库逻辑完成，避免源端误删
+            want = QtCore.Qt.DropAction.CopyAction
+        try:
+            poss = ev.possibleActions()
+            if poss and not (poss & want):
+                # STATION_DROP_FALLBACK: 拖动源不支持目标动作时，按 Copy → Move → Link 取可用动作
+                for cand in (QtCore.Qt.DropAction.CopyAction, QtCore.Qt.DropAction.MoveAction,
+                             QtCore.Qt.DropAction.LinkAction):
+                    if poss & cand:
+                        want = cand
+                        break
+            ev.setDropAction(want)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _end_drop_auto(self):
+        if self._drop_auto:
+            self._drop_auto = False
+            self.locks.discard("drop")
+            if self.expanded and not self.pinned():
+                self.collapse()
+
+    def _in_drop_zone(self, gp: QtCore.QPoint) -> bool:
+        """STATION_DROP_ZONE: 岛体轮廓及周围 1 格阴影光晕内都算拖入区域。"""
+        if self._inside(gp):
+            return True
+        try:
+            lp = QtCore.QPointF(gp - self._win_origin)
+            m = float(self._grid_step_px())
+            return self.body.adjusted(-m, -m, m, m).contains(lp)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _accept_file_drag(self, ev, src=None) -> bool:
+        """拖入的文件位于灵动岛（含光晕）内时接受；收起态自动展开并切到中转站页。"""
+        try:
+            if not ev.mimeData().hasUrls():
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        try:
+            w = src if src is not None else self
+            gp = w.mapToGlobal(ev.position().toPoint())
+        except Exception:  # noqa: BLE001
+            gp = QtGui.QCursor.pos()
+        self._drop_gp = gp
+        if not self._in_drop_zone(gp):
+            if self._drop_auto:
+                self._end_drop_auto()
+            # 仍接受事件以保持拖放会话，光标进入岛体/光晕后再触发展开
+            self._apply_drop_action(ev, allow_move=True)
+            ev.accept()
+            return True
+        if not self.expanded:
+            if self.mode != "anchored" or self._fs_hidden or "station" not in self.nav.keys():
+                return False
+            self.locks.add("drop")
+            self._drop_auto = True
+            self._hover_since = self._out_since = None
+            self.expand("station")
+        self._apply_drop_action(ev, allow_move=True)
+        ev.accept()
+        return True
+
+    def _handle_drag_event(self, ev, src=None):
+        if not self._accept_file_drag(ev, src):
+            ev.ignore()
+
+    def eventFilter(self, obj, ev):
+        """STATION_DROP_ROUTE: 光标在岛内任意子控件上时，拖放事件也统一由岛处理，避免禁止光标。"""
+        try:
+            t = ev.type()
+            if t in (QtCore.QEvent.Type.DragEnter, QtCore.QEvent.Type.DragMove,
+                     QtCore.QEvent.Type.DragLeave, QtCore.QEvent.Type.Drop) and isinstance(obj, QtWidgets.QWidget):
+                if obj.window() is self:
+                    if t == QtCore.QEvent.Type.DragEnter:
+                        self._handle_drag_event(ev, obj)
+                    elif t == QtCore.QEvent.Type.DragMove:
+                        self._handle_drag_event(ev, obj)
+                    elif t == QtCore.QEvent.Type.DragLeave:
+                        if not self._inside(QtGui.QCursor.pos()):
+                            self._end_drop_auto()
+                        ev.accept()
+                    else:
+                        self.dropEvent(ev)
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def dragEnterEvent(self, ev):
+        self._handle_drag_event(ev, self)
+
+    def dragMoveEvent(self, ev):
+        self._handle_drag_event(ev, self)
+
+    def dragLeaveEvent(self, ev):
+        if not self._inside(QtGui.QCursor.pos()):
+            self._end_drop_auto()
+        ev.accept()
+
+    def dropEvent(self, ev):
+        if not ev.mimeData().hasUrls():
+            ev.ignore()
+            return
+        gp = self._drop_gp or QtGui.QCursor.pos()
+        if not self._in_drop_zone(gp):
+            self._end_drop_auto()
+            ev.ignore()
+            return
+        self._drop_auto = False
+        self.locks.discard("drop")
+        self._apply_drop_action(ev, allow_move=False)   # 返回 Copy 给拖动源，Move 由中转站入库逻辑完成，避免源端误删
+        move = self._station_drop_action() == QtCore.Qt.DropAction.MoveAction
+        pg = self.page_by_key.get("station")
+        if pg is not None and hasattr(pg, "import_drop_urls"):
+            try:
+                pg.import_drop_urls(ev.mimeData().urls(), move=move)
+            except Exception:  # noqa: BLE001
+                pass
+        ev.accept()
 
     # ================================================================ 鼠标
     def _inside(self, gp: QtCore.QPoint) -> bool:

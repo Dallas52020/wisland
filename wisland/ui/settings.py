@@ -7,7 +7,7 @@ import os
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp, ease_out
-from .theme import G, W, theme, ui_font
+from .theme import G, W, PALETTES, icon_font, theme, ui_font
 from .iosicons import draw_icon
 from .widgets import IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
 from .trial_controls import TrialButton, TrialSegmented, TrialSlider, TrialSwitch  # TRIAL_PAGE_01
@@ -35,15 +35,509 @@ CATEGORIES = [
 ]
 
 
-def _fetch_latest_release() -> dict:
-    """后台线程：读取 GitHub 最新 Release。"""
+class _UpdateCheckError(Exception):
+    """UPDATE_ERROR_DETAIL: API 与备用 Atom 通道都失败时携带两边异常。"""
+    def __init__(self, api_err, feed_err):
+        self.api_err = api_err
+        self.feed_err = feed_err
+        super().__init__(f"API: {api_err!r}; Feed: {feed_err!r}")
+
+
+def _classify_fetch_error(err) -> tuple[str, str]:
+    """把更新检查异常转成 (类型, 可读说明)。"""
+    import socket
+    import time as _time
+    import urllib.error as _uerr
+    if isinstance(err, _uerr.HTTPError):
+        body = ""
+        try:
+            body = err.read().decode("utf-8", "ignore")
+        except Exception:  # noqa: BLE001
+            pass
+        hdrs = err.headers or {}
+        remain = hdrs.get("X-RateLimit-Remaining")
+        if err.code == 403 and (remain == "0" or "rate limit" in body.lower()):
+            wait = ""
+            reset = hdrs.get("X-RateLimit-Reset")
+            if reset:
+                try:
+                    mins = max(1, int((int(reset) - _time.time() + 59) // 60))
+                    wait = f"，约 {mins} 分钟后可重试"
+                except Exception:  # noqa: BLE001
+                    pass
+            return "rate_limit", f"GitHub API 限流（403，未登录请求每小时 60 次{wait}）"
+        return "http", f"GitHub 返回 HTTP {err.code}"
+    if isinstance(err, _uerr.URLError):
+        reason = err.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+            return "timeout", "连接 GitHub 超时"
+        return "network", f"无法连接 GitHub（{reason}）"
+    if isinstance(err, (TimeoutError, socket.timeout)):
+        return "timeout", "连接 GitHub 超时"
+    return "other", f"{type(err).__name__}: {err}"
+
+
+def _fetch_latest_release_api() -> dict:
     import json as _json
     import urllib.request as _url
     api = "https://api.github.com/repos/Dallas52020/wisland/releases/latest"
     req = _url.Request(api, headers={"User-Agent": "Whisland-Update-Check",
                                      "Accept": "application/vnd.github+json"})
     with _url.urlopen(req, timeout=12) as resp:
-        return _json.loads(resp.read().decode("utf-8"))
+        data = _json.loads(resp.read().decode("utf-8"))
+    data["_source"] = "api"
+    return data
+
+
+def _fetch_latest_release_atom() -> dict:
+    """UPDATE_ATOM_FALLBACK: API 限流或不可用时，从 Releases Atom 源读取最新发布（不受 API 限流影响）。"""
+    import html as _html
+    import re as _re
+    import urllib.request as _url
+    import xml.etree.ElementTree as _ET
+    url = "https://github.com/Dallas52020/wisland/releases.atom"
+    req = _url.Request(url, headers={"User-Agent": "Whisland-Update-Check"})
+    with _url.urlopen(req, timeout=12) as resp:
+        raw = resp.read()
+    root = _ET.fromstring(raw)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        raise ValueError("Releases Atom 中没有发布条目")
+    title = (entry.findtext("a:title", "", ns) or "").strip()
+    updated = (entry.findtext("a:updated", "", ns) or "").strip()
+    content = entry.findtext("a:content", "", ns) or ""
+    link = ""
+    for el in entry.findall("a:link", ns):
+        if el.attrib.get("rel", "alternate") == "alternate":
+            link = el.attrib.get("href", "")
+            break
+    tag = link.rstrip("/").split("/")[-1] if "/releases/tag/" in link else ""
+    text = _re.sub(r"<[^>]+>", "", _html.unescape(content))
+    text = _re.sub(r"\r\n?", "\n", text)
+    text = _re.sub(r"\n{3,}", "\n\n", text).strip()
+    return {"tag_name": tag, "name": title or tag, "published_at": updated,
+            "body": text, "html_url": link, "assets": [], "_source": "atom"}
+
+
+THEME_SHORT = {"auto": "自动", "black": "纯黑", "dark": "深色", "light": "浅色",
+               "rouge": "胭脂", "sky": "晴空", "fluid": "流体"}
+
+
+class ThemePicker(QtWidgets.QWidget):
+    """THEME_PREVIEW: 主题选择器——两行圆角正方形预览（4 + 3），点击切换主题。"""
+    SQ = 56          # 正方形边长
+    GAP = 12         # 横向间距
+    VGAP = 10        # 两行间距
+    LABEL_H = 16     # 名称高度
+    RAD = 16         # 圆角
+
+    picked = QtCore.Signal(str)
+
+    def __init__(self, current: str = "auto", parent=None):
+        super().__init__(parent)
+        self.current = current if current in THEME_ORDER else "auto"
+        self.hover = -1
+        self.setMouseTracking(True)
+        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(2 * (self.SQ + 6 + self.LABEL_H) + self.VGAP)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        theme.changed.connect(self.update)
+
+    def _rects(self):
+        out = []
+        rows = [THEME_ORDER[:4], THEME_ORDER[4:]]
+        w = float(self.width())
+        row_h = self.SQ + 6 + self.LABEL_H
+        y = 0.0
+        for row in rows:
+            rw = len(row) * self.SQ + (len(row) - 1) * self.GAP
+            x0 = (w - rw) / 2.0
+            for j, key in enumerate(row):
+                x = x0 + j * (self.SQ + self.GAP)
+                out.append((key, QtCore.QRectF(x, y, self.SQ, self.SQ),
+                            QtCore.QRectF(x, y + self.SQ + 4, self.SQ, self.LABEL_H)))
+            y += row_h + self.VGAP
+        return out
+
+    def _hit(self, pos) -> int:
+        for i, (_key, sq, lb) in enumerate(self._rects()):
+            if sq.contains(pos) or lb.contains(pos):
+                return i
+        return -1
+
+    def set_current(self, key: str):
+        key = key if key in THEME_ORDER else "auto"
+        if key != self.current:
+            self.current = key
+            self.update()
+
+    def pick(self, key: str):
+        if key not in THEME_ORDER:
+            return
+        self.current = key
+        self.picked.emit(key)
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        i = self._hit(e.position())
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, e):
+        if self.hover != -1:
+            self.hover = -1
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == QtCore.Qt.MouseButton.LeftButton:
+            i = self._hit(e.position())
+            if i >= 0:
+                self.pick(THEME_ORDER[i])
+
+    # ---------- 绘制 ----------
+    def _paint_bg(self, p, r: QtCore.QRectF, key: str):
+        if key == "auto":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#1b1c22"))
+            g.setColorAt(0.48, QtGui.QColor("#282a33"))
+            g.setColorAt(0.52, QtGui.QColor("#eef0f5"))
+            g.setColorAt(1.0, QtGui.QColor("#dfe3ec"))
+            p.fillRect(r, g)
+        elif key == "black":
+            p.fillRect(r, QtGui.QColor("#000000"))
+        elif key == "dark":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#2c2e38"))
+            g.setColorAt(1.0, QtGui.QColor("#131419"))
+            p.fillRect(r, g)
+        elif key == "light":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#f7f8fb"))
+            g.setColorAt(1.0, QtGui.QColor("#d9deea"))
+            p.fillRect(r, g)
+        elif key == "rouge":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#2a121c"))
+            g.setColorAt(1.0, QtGui.QColor("#09080b"))
+            p.fillRect(r, g)
+        elif key == "sky":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#32abfd"))
+            g.setColorAt(1.0, QtGui.QColor("#f7efe1"))
+            p.fillRect(r, g)
+        elif key == "fluid":
+            g = QtGui.QLinearGradient(r.left(), r.top(), r.right(), r.bottom())
+            g.setColorAt(0.0, QtGui.QColor("#2659a8"))
+            g.setColorAt(0.33, QtGui.QColor("#40b0f4"))
+            g.setColorAt(0.66, QtGui.QColor("#d87a6c"))
+            g.setColorAt(1.0, QtGui.QColor("#201a4e"))
+            p.fillRect(r, g)
+
+    def _paint_mock(self, p, r: QtCore.QRectF, key: str, selected: bool):
+        dark_side = key in ("black", "dark", "rouge", "fluid")
+        if key == "auto":
+            card_bg = QtGui.QColor(255, 255, 255, 120)
+            card_line = QtGui.QColor(255, 255, 255, 80)
+            accent = QtGui.QColor("#3b82f6")
+            text_c = QtGui.QColor(128, 132, 144, 210)
+        elif dark_side:
+            card_bg = QtGui.QColor(255, 255, 255, 34)
+            card_line = QtGui.QColor(255, 255, 255, 60)
+            accent = {"black": QtGui.QColor("#ffffff"), "dark": QtGui.QColor("#3b82f6"),
+                      "rouge": QtGui.QColor("#ff7ca2"), "fluid": QtGui.QColor("#ffd0a8")}[key]
+            text_c = QtGui.QColor(255, 255, 255, 170)
+        else:
+            card_bg = QtGui.QColor(255, 255, 255, 190)
+            card_line = QtGui.QColor(0, 0, 0, 36)
+            accent = QtGui.QColor("#2f6fe0") if key == "light" else QtGui.QColor("#1667c9")
+            text_c = QtGui.QColor(12, 32, 56, 170)
+        # 顶部迷你岛胶囊
+        pill = QtCore.QRectF(r.x() + 11, r.y() + 9, 34, 11)
+        p.setPen(QtGui.QPen(card_line, 0.8))
+        p.setBrush(card_bg)
+        p.drawRoundedRect(pill, 5.5, 5.5)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(accent)
+        p.drawEllipse(QtCore.QPointF(pill.x() + 8, pill.center().y()), 2.3, 2.3)
+        p.setBrush(text_c)
+        p.drawRoundedRect(QtCore.QRectF(pill.x() + 13, pill.center().y() - 1.5, 13, 3), 1.5, 1.5)
+        # 下方迷你卡片
+        card = QtCore.QRectF(r.x() + 8, r.y() + 26, 40, 22)
+        p.setPen(QtGui.QPen(card_line, 0.8))
+        p.setBrush(card_bg)
+        p.drawRoundedRect(card, 6, 6)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(accent)
+        p.drawRoundedRect(QtCore.QRectF(card.x() + 6, card.y() + 6, 12, 3), 1.5, 1.5)
+        p.setBrush(text_c)
+        p.drawRoundedRect(QtCore.QRectF(card.x() + 6, card.y() + 12, 26, 2.5), 1.25, 1.25)
+        p.drawRoundedRect(QtCore.QRectF(card.x() + 6, card.y() + 16.5, 17, 2.5), 1.25, 1.25)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        for i, (key, sq, lb) in enumerate(self._rects()):
+            selected = key == self.current
+            hovered = i == self.hover
+            path = QtGui.QPainterPath()
+            path.addRoundedRect(sq, self.RAD, self.RAD)
+            p.save()
+            p.setClipPath(path)
+            self._paint_bg(p, sq, key)
+            self._paint_mock(p, sq, key, selected)
+            p.restore()
+            if selected:
+                pen = QtGui.QPen(QtGui.QColor("#4f8cff"), 2.2)
+            elif hovered:
+                pen = QtGui.QPen(theme.text(0.55), 1.4)
+            else:
+                pen = QtGui.QPen(theme.text(0.16), 1.0)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+            if selected:
+                bc = QtCore.QPointF(sq.right() - 10, sq.top() + 10)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QtGui.QBrush(QtGui.QColor("#4f8cff")))
+                p.drawEllipse(bc, 7, 7)
+                p.setPen(QtGui.QColor("white"))
+                p.setFont(icon_font(8))
+                p.drawText(QtCore.QRectF(bc.x() - 7, bc.y() - 7, 14, 14), Qt.AlignmentFlag.AlignCenter, G.CHECK)
+            p.setFont(ui_font(10.5, W.Medium if selected else W.Normal))
+            p.setPen(theme.text(0.95 if selected else (0.8 if hovered else 0.65)))
+            p.drawText(lb, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, THEME_SHORT.get(key, key))
+
+
+class PageSortRow(QtWidgets.QWidget, Themed):
+    """PAGE_SORT: 功能中心排序行——普通态为开关行，排序态左侧出现拖动点并支持按住拖动。"""
+    toggled = QtCore.Signal(str, bool)
+    drag_press = QtCore.Signal(object, QtCore.QPoint)
+    drag_move = QtCore.Signal(object, QtCore.QPoint)
+    drag_release = QtCore.Signal(object)
+
+    def __init__(self, key: str, title: str, on: bool, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.title = title
+        self.sorting = False
+        self.dragging = False
+        self._hover = False
+        self.toggle = Toggle(title, on, self)
+        self.toggle.changed.connect(lambda v: self.toggled.emit(self.key, v))
+        self.setFixedHeight(32)
+        self.setMouseTracking(True)
+        self._hook_theme()
+
+    def _relayout(self):
+        off = 28 if self.sorting else 0
+        self.toggle.setGeometry(off, 2, max(10, self.width() - off), 28)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._relayout()
+
+    def set_sorting(self, on: bool):
+        self.sorting = bool(on)
+        self.toggle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, bool(on))
+        self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor if on else QtCore.Qt.CursorShape.ArrowCursor)
+        self._relayout()
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, e):
+        if self.sorting and e.button() == QtCore.Qt.MouseButton.LeftButton:
+            self.drag_press.emit(self, e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.sorting:
+            if e.buttons() & QtCore.Qt.MouseButton.LeftButton:
+                self.drag_move.emit(self, e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.sorting:
+            self.drag_release.emit(self)
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        if not self.sorting:
+            return
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self._hover or self.dragging:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.hover() if not self.dragging else theme.card(1.6))
+            p.drawRoundedRect(r, 10, 10)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.text(0.82 if self.dragging else 0.42))
+        cx = r.x() + 13
+        cy = r.center().y()
+        for dy in (-5.0, 0.0, 5.0):
+            for dx in (-2.5, 2.5):
+                p.drawEllipse(QtCore.QPointF(cx + dx, cy + dy), 1.35, 1.35)
+
+
+class PageSortList(QtWidgets.QWidget):
+    """PAGE_SORT: 功能中心页面条目列表，支持按「排序」后拖动换位并动画让位。"""
+    PITCH = 36   # 行高 32 + 间距 4
+    RH = 32
+    order_changed = QtCore.Signal(list)
+
+    def __init__(self, entries: list[tuple[str, str, bool]], parent=None):
+        super().__init__(parent)
+        self.rows: list[PageSortRow] = []
+        self._order: list[PageSortRow] = []
+        self._sorting = False
+        self._drag_row: PageSortRow | None = None
+        self._press_gp = QtCore.QPoint()
+        self._drag_off = 0
+        self._dragging = False
+        self.toggle_cb = None
+        self.setFixedHeight(max(0, len(entries) * self.PITCH - 4))
+        for key, title, on in entries:
+            row = PageSortRow(key, title, on, self)
+            row.toggled.connect(self._on_toggled)
+            row.drag_press.connect(self._on_press)
+            row.drag_move.connect(self._on_move)
+            row.drag_release.connect(self._on_release)
+            self.rows.append(row)
+            self._order.append(row)
+        self._place_all(False)
+
+    def _on_toggled(self, key: str, on: bool):
+        cb = getattr(self, "toggle_cb", None)
+        if callable(cb):
+            cb(key, on)
+
+    def toggles(self) -> dict[str, Toggle]:
+        return {r.key: r.toggle for r in self.rows}
+
+    def _slot_y(self, i: int) -> int:
+        return i * self.PITCH
+
+    @staticmethod
+    def _stop_anim(row):
+        anim = getattr(row, "_pos_anim", None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            row._pos_anim = None
+
+    def _animate_row(self, row, target: QtCore.QPoint, ms: int = 150):
+        self._stop_anim(row)
+        if row.pos() == target:
+            return
+        anim = QtCore.QPropertyAnimation(row, b"pos", self)
+        anim.setDuration(ms)
+        anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        anim.setStartValue(row.pos())
+        anim.setEndValue(target)
+        row._pos_anim = anim
+        anim.start()
+
+    def _place_all(self, animate: bool):
+        w = max(10, self.width())
+        for i, r in enumerate(self._order):
+            r.setFixedWidth(w)
+            if animate:
+                self._animate_row(r, QtCore.QPoint(0, self._slot_y(i)))
+            else:
+                self._stop_anim(r)
+                r.move(0, self._slot_y(i))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if not self._dragging:
+            self._place_all(False)
+
+    def set_sorting(self, on: bool):
+        self._sorting = bool(on)
+        if not on:
+            self._dragging = False
+            self._drag_row = None
+            self._place_all(False)
+        for r in self.rows:
+            r.set_sorting(self._sorting)
+
+    def _on_press(self, row: PageSortRow, gp: QtCore.QPoint):
+        if not self._sorting:
+            return
+        self._drag_row = row
+        self._press_gp = gp
+        local = self.mapFromGlobal(gp)
+        self._drag_off = local.y() - row.y()
+        self._dragging = False
+
+    def _on_move(self, row: PageSortRow, gp: QtCore.QPoint):
+        if not self._sorting or row is not self._drag_row:
+            return
+        if not self._dragging and abs(gp.y() - self._press_gp.y()) < 4:
+            return
+        if not self._dragging:
+            self._dragging = True
+            row.dragging = True
+            row.raise_()
+            row.setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+            row.update()
+        local = self.mapFromGlobal(gp)
+        y = local.y() - self._drag_off
+        n = len(self._order)
+        max_y = max(0, (n - 1) * self.PITCH)
+        y = int(max(0, min(max_y, y)))
+        self._stop_anim(row)
+        row.move(0, y)
+        idx = int(max(0, min(n - 1, row.y() / self.PITCH + 0.5)))
+        cur = self._order.index(row)
+        if idx != cur:
+            self._order.remove(row)
+            self._order.insert(idx, row)
+            for i, r in enumerate(self._order):
+                if r is row:
+                    continue
+                self._animate_row(r, QtCore.QPoint(0, self._slot_y(i)))
+
+    def _on_release(self, row: PageSortRow):
+        if not self._sorting or row is not self._drag_row:
+            return
+        if self._dragging:
+            idx = self._order.index(row)
+            row.dragging = False
+            row.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+            row.update()
+            self._animate_row(row, QtCore.QPoint(0, self._slot_y(idx)), 130)
+            self._dragging = False
+            self._drag_row = None
+            self.order_changed.emit([r.key for r in self._order])
+        else:
+            self._drag_row = None
+
+
+def _fetch_latest_release() -> dict:
+    """后台线程：读取 GitHub 最新 Release；API 限流/失败时自动回退到 Releases Atom。"""
+    api_err = None
+    try:
+        return _fetch_latest_release_api()
+    except Exception as e:  # noqa: BLE001
+        api_err = e
+    try:
+        return _fetch_latest_release_atom()
+    except Exception as e2:  # noqa: BLE001
+        raise _UpdateCheckError(api_err, e2) from e2
 
 
 class _Para(QtWidgets.QLabel):
@@ -347,11 +841,11 @@ class SettingsPanel(QtWidgets.QWidget):
         return w
 
     def _page_appearance(self):
-        self.theme_seg = Segmented(THEME_LABELS, height=28, rows=2)
-        self.theme_seg.setMinimumWidth(0)  # 7 项在 320px 窄窗内需收缩，否则「自动」被裁掉
+        # THEME_PREVIEW: 主题改为两行圆角正方形预览（4 + 3）
         cur = self.cb["get_theme"]()
-        self.theme_seg.set_index(THEME_ORDER.index(cur) if cur in THEME_ORDER else THEME_ORDER.index("auto"))
-        self.theme_seg.changed.connect(lambda i: self.cb["theme"](THEME_ORDER[i]))
+        self.theme_picker = ThemePicker(cur if cur in THEME_ORDER else "auto")
+        self.theme_picker.picked.connect(lambda key: self.cb["theme"](key))
+        self.theme_seg = self.theme_picker  # 兼容旧属性名
         self.expand_seg = Segmented(EXPAND_LABELS, height=28)
         mode = self.cb["get_expand_mode"]()
         self.expand_seg.set_index(EXPAND_ORDER.index(mode) if mode in EXPAND_ORDER else 0)
@@ -360,20 +854,6 @@ class SettingsPanel(QtWidgets.QWidget):
         cur_style = self.cb.get("get_style", lambda: "snap")()
         self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
         self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
-        # 展开宽度：4 格（dev.grid_step*4，当前 80px）为步进
-        self.width_slider = Slider(G.SLIDERS, height=34)
-        _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
-        # WIDTH_MIN_41_CELLS: 下限 41 格（导航按钮放得下）
-        _w_lo = 41.0 * float(self.cb.get("get_grid_step", lambda: 20)() or 20)
-        _w_lo = max(_w_lo, 420.0)
-        _w_hi = 1140.0
-        self._w_lo = _w_lo
-        self._w_hi = _w_hi
-        self.width_slider.set_value((_w_now - _w_lo) / (_w_hi - _w_lo), animate=False)
-        self.width_slider.label = f"{round(_w_now)}px"
-        self.width_slider.moved.connect(lambda v: self._width_label(v))
-        self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
-        self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
         # CONTAINER_ENTRIES: 按钮 / 胶囊 / 卡片 三种容器入口（小 → 中 → 大），以及页面入口
         self.button_entry = CategoryRow("__button__", "按钮", "button", "3×3 格 · 正圆")
         self.button_entry.clicked.connect(lambda _cid: self._open_button_settings())
@@ -381,12 +861,11 @@ class SettingsPanel(QtWidgets.QWidget):
         self.capsule_entry.clicked.connect(lambda _cid: self._open_capsule_settings())
         self.card_entry = CategoryRow("__card__", "卡片", "card", "7×7 格 · G2 圆角 · 光效")
         self.card_entry.clicked.connect(lambda _cid: self._open_card_settings())
-        self.page_entry = CategoryRow("__pages__", "页面", "apps", "圆角与页面功能")
+        self.page_entry = CategoryRow("__pages__", "页面", "apps", "展开宽度 · 圆角与页面功能")
         self.page_entry.clicked.connect(lambda _cid: self._open_appearance_pages())
-        page = self._wrap(Label("主题", 12, level=2), self.theme_seg,
+        page = self._wrap(Label("主题", 12, level=2), self.theme_picker,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
-                          Label("展开宽度", 12, level=2), self.width_slider,
                           self.button_entry, self.capsule_entry,
                           self.card_entry, self.page_entry, None)
         return self._scroll_wrap(page)
@@ -589,24 +1068,23 @@ class SettingsPanel(QtWidgets.QWidget):
         self.card_n_slider.update()
 
     def _page_pages(self):
-        # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿
-        rows = QtWidgets.QVBoxLayout()
-        rows.setSpacing(2)
-        rows.setContentsMargins(0, 0, 0, 0)
-        self.page_toggles: dict[str, Toggle] = {}
-        for key, title in self.cb["get_pages"]():
-            t = Toggle(title, self.cb["is_page_on"](key))
-            t.changed.connect(lambda on, k=key: self.cb["page"](k, on))
-            t.setFixedHeight(28)
-            t.setMinimumWidth(0)
-            t.setMaximumWidth(16777215)
-            t.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                            QtWidgets.QSizePolicy.Policy.Fixed)
-            self.page_toggles[key] = t
-            rows.addWidget(t)
-        box = QtWidgets.QWidget()
-        box.setLayout(rows)
-        return self._wrap(Label("显示页面", 12, level=2), box, None)
+        # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿；PAGE_SORT: 支持点击「排序」后拖动换位
+        entries = [(key, title, self.cb["is_page_on"](key)) for key, title in self.cb["get_pages"]()]
+        self.page_list = PageSortList(entries)
+        self.page_list.toggle_cb = lambda k, on: self.cb["page"](k, on)
+        self.page_list.order_changed.connect(lambda keys: self.cb.get("reorder_pages", lambda k: None)(keys))
+        self.page_toggles: dict[str, Toggle] = self.page_list.toggles()
+        self._page_sorting = False
+        self.sort_btn = PillButton("排序", G.SLIDERS, height=28)
+        self.sort_btn.clicked.connect(self._toggle_page_sort)
+        header = hbox(Label("显示页面", 12, level=2), None, self.sort_btn, spacing=8)
+        return self._wrap(header, self.page_list, None)
+
+    def _toggle_page_sort(self):
+        self._page_sorting = not getattr(self, "_page_sorting", False)
+        on = self._page_sorting
+        self.page_list.set_sorting(on)
+        self.sort_btn.set_text("完成" if on else "排序")
 
     def _page_button_container(self):
         """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器，3×3 正圆）。"""
@@ -627,7 +1105,20 @@ class SettingsPanel(QtWidgets.QWidget):
         return self._wrap(hint, more, None)
 
     def _page_appearance_page(self):
-        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（圆角调节 + 后续页面相关新功能）。"""
+        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（展开宽度 + 圆角调节 + 后续页面相关新功能）。"""
+        # APPEARANCE_WIDTH_MOVE: 展开宽度从外观主页移入「外观 → 页面」子页
+        self.width_slider = Slider(G.SLIDERS, height=34)
+        _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
+        # WIDTH_MIN_41_CELLS: 下限 41 格（导航按钮放得下）；4 格（dev.grid_step*4）为步进
+        _w_lo = max(41.0 * float(self.cb.get("get_grid_step", lambda: 20)() or 20), 420.0)
+        _w_hi = 1140.0
+        self._w_lo = _w_lo
+        self._w_hi = _w_hi
+        self.width_slider.set_value((_w_now - _w_lo) / (_w_hi - _w_lo), animate=False)
+        self.width_slider.label = f"{round(_w_now)}px"
+        self.width_slider.moved.connect(lambda v: self._width_label(v))
+        self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
+        self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
         self.corner_slider = Slider(G.SLIDERS, height=34)
         _corner_now = max(0.0, min(60.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
         self.corner_slider.set_value(_corner_now / 60.0, animate=False)
@@ -636,7 +1127,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 60.0))
         self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 60.0))
         hint = Label("更多页面相关功能将在这里加入", 11.5, level=3)
-        return self._wrap(Label("圆角", 12, level=2), self.corner_slider, hint, None)
+        return self._wrap(Label("展开宽度", 12, level=2), self.width_slider,
+                          Label("圆角", 12, level=2), self.corner_slider, hint, None)
 
     def _page_behavior(self):
         self.t_edge = Toggle("极简细边", self.cb["get_edge_strip"]())
@@ -664,7 +1156,15 @@ class SettingsPanel(QtWidgets.QWidget):
             rows.addWidget(t)
         box = QtWidgets.QWidget()
         box.setLayout(rows)
-        return self._wrap(Label("交互与显示", 12, level=2), box, None)
+        # STATION_DROP_ACTION: 拖入中转站动作（复制 / 移动）
+        self.station_seg = Segmented(["复制", "移动"], height=28)
+        _act = str(self.cb.get("get_station_action", lambda: "copy")() or "copy").lower()
+        self.station_seg.set_index(1 if _act == "move" else 0)
+        self.station_seg.changed.connect(
+            lambda i: self.cb.get("station_action", lambda a: None)("move" if i else "copy"))
+        return self._wrap(Label("交互与显示", 12, level=2), box,
+                          Label("拖入中转站动作", 12, level=2), self.station_seg,
+                          Label("复制：保留原文件；移动：会把原文件移入中转站", 11.5, level=3), None)
 
     def _page_music(self):
         self.playlist_btn = PillButton("选择文件夹", height=28)
@@ -828,9 +1328,20 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _on_update_fail(self, err):
         self._update_busy = False
-        self.update_status.setText("检查更新失败（网络不可用或无法访问 GitHub）")
+        api_err = getattr(err, "api_err", err)
+        kind, detail = _classify_fetch_error(api_err)
+        if isinstance(err, _UpdateCheckError):
+            _fkind, fdetail = _classify_fetch_error(err.feed_err)
+            detail = f"{detail}；备用 Atom 通道：{fdetail}"
+        status = {
+            "rate_limit": "检查更新失败（GitHub API 限流）",
+            "timeout": "检查更新失败（连接 GitHub 超时）",
+            "network": "检查更新失败（网络不可用或无法访问 GitHub）",
+            "http": "检查更新失败（GitHub 返回 HTTP 错误）",
+        }.get(kind, "检查更新失败")
+        self.update_status.setText(status)
         self.update_status.set_color(QtGui.QColor("#ff6b6b"))
-        self.update_notes.setText("请检查网络后重试，或点「打开发布页」在浏览器中查看。")
+        self.update_notes.setText(f"错误详情：{detail}。可点「打开发布页」在浏览器中查看。")
 
     def _open_release_page(self):
         url = self._update_url or "https://github.com/Dallas52020/wisland/releases/latest"

@@ -108,6 +108,7 @@ class GridTile(Hoverable):
 
 class GridPage(Page):
     key, glyph, title, height = "grid", G.APPS, "工作台", 300  # WORKBENCH_NAME: 原「网格」页改名为工作台
+    auto_fit = False         # 工作台拖动容器期间由 _ensure_drag_height/_update_height 精确控制高度
     WORKBENCH_BIG_ROWS = 4   # 工作台大单位可用行数上限（4 行 = 15 格）
 
     def __init__(self, ctx=None):
