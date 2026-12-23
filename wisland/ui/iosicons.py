@@ -124,6 +124,23 @@ def _update(p: QtGui.QPainter) -> None:
     p.drawLine(QtCore.QPointF(x, y), QtCore.QPointF(x + tx * ln - nx * ln * 0.85, y + ty * ln - ny * ln * 0.85))
 
 
+def _mount(p: QtGui.QPainter) -> None:
+    """BALL_AVAILABLE: 功能挂载图标——中间胶囊 + 左右两颗灵动球。"""
+    p.drawRoundedRect(QtCore.QRectF(7.2, 9.2, 9.6, 5.6), 2.8, 2.8)
+    p.drawEllipse(QtCore.QPointF(3.6, 12.0), 1.8, 1.8)
+    p.drawEllipse(QtCore.QPointF(20.4, 12.0), 1.8, 1.8)
+
+
+def _home(p: QtGui.QPainter) -> None:
+    """HOME_CUSTOM: 主页分类图标（房屋）。"""
+    path = QtGui.QPainterPath(QtCore.QPointF(3.6, 11.4))
+    path.lineTo(12.0, 4.2)
+    path.lineTo(20.4, 11.4)
+    p.drawPath(path)
+    p.drawRoundedRect(QtCore.QRectF(6.0, 10.8, 12.0, 9.2), 1.8, 1.8)
+    p.drawRoundedRect(QtCore.QRectF(10.0, 14.4, 4.0, 5.6), 1.2, 1.2)
+
+
 def _button(p: QtGui.QPainter) -> None:
     p.drawRoundedRect(QtCore.QRectF(4.5, 7.5, 15.0, 9.0), 3.0, 3.0)
     _line(p, 9.0, 12.0, 15.0, 12.0)
@@ -134,6 +151,36 @@ def _capsule(p: QtGui.QPainter) -> None:
     p.drawEllipse(QtCore.QPointF(8.0, 12.0), 0.9, 0.9)
     p.drawEllipse(QtCore.QPointF(12.0, 12.0), 0.9, 0.9)
     p.drawEllipse(QtCore.QPointF(16.0, 12.0), 0.9, 0.9)
+
+
+def _clock(p: QtGui.QPainter) -> None:
+    """CLOCK_ENTRY: 时钟入口图标（圆环 + 时分针）。"""
+    p.drawEllipse(QtCore.QPointF(12.0, 12.0), 8.4, 8.4)
+    _line(p, 12.0, 12.0, 12.0, 7.0)
+    _line(p, 12.0, 12.0, 15.6, 14.2)
+
+
+def _weather(p: QtGui.QPainter) -> None:
+    """FUNC_ENTRY: 天气入口图标（太阳 + 云）。"""
+    p.drawEllipse(QtCore.QPointF(8.0, 8.2), 2.9, 2.9)
+    for i in range(8):
+        angle = math.radians(i * 45.0)
+        c, s = math.cos(angle), math.sin(angle)
+        _line(p, 8.0 + 4.4 * c, 8.2 + 4.4 * s, 8.0 + 5.8 * c, 8.2 + 5.8 * s)
+    p.drawRoundedRect(QtCore.QRectF(6.4, 13.8, 11.6, 4.8), 2.4, 2.4)
+    p.drawEllipse(QtCore.QPointF(10.2, 14.2), 2.5, 2.5)
+    p.drawEllipse(QtCore.QPointF(14.6, 14.8), 2.1, 2.1)
+
+
+def _date(p: QtGui.QPainter) -> None:
+    """FUNC_ENTRY: 日期入口图标（日历）。"""
+    p.drawRoundedRect(QtCore.QRectF(4.4, 5.4, 15.2, 14.2), 2.2, 2.2)
+    _line(p, 4.4, 9.6, 19.6, 9.6)
+    _line(p, 8.2, 3.6, 8.2, 6.8)
+    _line(p, 15.8, 3.6, 15.8, 6.8)
+    p.drawEllipse(QtCore.QPointF(8.8, 13.6), 1.0, 1.0)
+    p.drawEllipse(QtCore.QPointF(12.0, 13.6), 1.0, 1.0)
+    p.drawEllipse(QtCore.QPointF(15.2, 13.6), 1.0, 1.0)
 
 
 def _chevron_right(p: QtGui.QPainter) -> None:
@@ -158,6 +205,11 @@ def _close(p: QtGui.QPainter) -> None:
 ICONS = {
     "sun": _sun,
     "apps": _apps,
+    "home": _home,
+    "mount": _mount,
+    "clock": _clock,
+    "weather": _weather,
+    "date": _date,
     "pointer": _pointer,
     "music": _music,
     "gear": _gear,

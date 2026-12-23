@@ -9,6 +9,7 @@ import traceback
 import winreg
 from types import SimpleNamespace
 from .bridge import HarnessBridge
+from .ui.compact import CLOCK_BALL_IDS, FUNC_NAMES, FUNC_ORDER, WEATHER_DEFAULT_ITEMS, WEATHER_ITEM_IDS
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -146,9 +147,10 @@ def main():
     from .services.system import RadioService, WindowService
     from .services.lyrics import LyricsService
     from .services.translate import TranslateService
-    from .services.weather import WeatherService, weather_glyph
+    from .services.weather import WeatherService, beaufort, weather_glyph
     from .ui.island import Island
     from .ui.pages.home import HomePage, MessagesPage
+    from .ui.pages.music import MusicPage
     from .ui.pages.info import StocksPage, WeatherPage
     from .ui.pages.system import ControlsPage, styled_menu
     from .ui.pages.tools import ClipboardPage, TranslatePage
@@ -197,7 +199,8 @@ def main():
     ctx.windows.notice.connect(lambda t: ctx.island and ctx.island.activity({"glyph": _G().MESSAGE, "title": t}, 5.0))
     ctx.island = None
 
-    pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
+    ctx.media_cover = None   # MUSIC_PAGE: 最新封面图（音乐页切换时同步）
+    pages = [HomePage(ctx), MusicPage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
              ClipboardPage(ctx), TranslatePage(ctx), UsagePage(ctx), RecordPage(ctx), GridPage(ctx),
              FileStationPage(ctx)]
 
@@ -224,6 +227,64 @@ def main():
     harness = HarnessBridge(parent=app)
     compact = island.compact
 
+    def ball_available():
+        """BALL_AVAILABLE: 允许挂载为灵动球的功能（设置 → 功能挂载）。"""
+        raw = cfg.get("island.ball_available", None)
+        if not isinstance(raw, list):
+            raw = list(FUNC_ORDER)
+        return [f for f in FUNC_ORDER if f in raw]
+
+    def set_ball_available(lst):
+        """BALL_AVAILABLE_SYNC: 功能挂载开关与灵动球出现同步——开启即加入挂载列表，关闭即移除。"""
+        allowed = [f for f in FUNC_ORDER if f in (lst or [])]
+        mounted = [f for f in (cfg.get("island.ball_mounted", []) or []) if f in allowed]
+        for f in allowed:
+            if f not in mounted:
+                mounted.append(f)
+        mounted = mounted[:5]
+        cfg.set("island.ball_available", allowed)
+        cfg.set("island.ball_mounted", mounted)
+        apply_ball_cfg()
+        island._kick()
+        island.update()
+
+    def set_ball_mounted(lst):
+        """BALL_AVAILABLE_SYNC: 灵动球页添加/移除/排序后，反向同步「功能挂载」开关状态。"""
+        mounted = [f for f in (lst or []) if f in FUNC_NAMES][:5]
+        cfg.set("island.ball_mounted", mounted)
+        cfg.set("island.ball_available", [f for f in FUNC_ORDER if f in mounted])
+        apply_ball_cfg()
+        island._kick()
+        island.update()
+
+    def apply_ball_cfg():
+        """BALL_MOUNT: 把配置中的挂载功能列表/当前功能同步到收起态（BALL_AVAILABLE: 只保留允许挂载的功能）。"""
+        allowed = ball_available()
+        raw = cfg.get("island.ball_mounted", None)
+        if not isinstance(raw, list):
+            raw = list(FUNC_ORDER)
+        mounted, seen = [], set()
+        for f in raw:
+            if f in FUNC_NAMES and f in allowed and f not in seen:
+                mounted.append(f)
+                seen.add(f)
+        # BALL_AVAILABLE_SYNC: 允许挂载但尚未加入列表的功能自动加入，开关与球的出现始终一致
+        for f in allowed:
+            if f not in seen and len(mounted) < 5:
+                mounted.append(f)
+                seen.add(f)
+        mounted = mounted[:5]
+        if isinstance(cfg.get("island.ball_mounted"), list) and cfg.get("island.ball_mounted") != mounted:
+            cfg.set("island.ball_mounted", mounted)
+        if isinstance(cfg.get("island.ball_available"), list) and cfg.get("island.ball_available") != allowed:
+            cfg.set("island.ball_available", allowed)
+        compact.set_mounted(bool(cfg.get("island.ball_enabled", True)), mounted,
+                            current_key=str(cfg.get("island.ball_current", "") or ""),
+                            loop=bool(cfg.get("island.ball_loop", False)))
+        cur = compact.current_func_id()
+        if cur and cfg.get("island.ball_current") != cur:
+            cfg.set("island.ball_current", cur, save=False)
+
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
     back_timer = QtCore.QTimer(app, singleShot=True, interval=8000)
@@ -234,12 +295,14 @@ def main():
             media_st["lyr"] = k
             compact.set_lyrics(None)
             P["home"].media.set_lyrics(None)
+            P["music"].set_lyrics(None)
         if k:
             lyr = ctx.lyrics.get(m)
             if lyr is not None and compact.lyrics is not lyr:
                 compact.set_lyrics(lyr)
             if lyr is not None:
                 P["home"].media.set_lyrics(lyr)
+                P["music"].set_lyrics(lyr)
 
     def on_lyrics_ready(k):
         if k == media_st["lyr"]:
@@ -258,10 +321,11 @@ def main():
     def on_media(m):
         compact.set_media(m)
         P["home"].media.set_media(m)
+        P["music"].set_media(m)
         update_lyrics(m)
         playing = bool(m.get("playing") and m.get("title"))
         key = (m.get("app_id"), m.get("title"), m.get("artist"))
-        if cfg.get("media.auto_show", True):
+        if cfg.get("media.auto_show", True) and not compact.mount_active():
             if playing and (not media_st["playing"] or key != media_st["key"]):
                 back_timer.stop()
                 if compact.view in ("clock", "pet"):
@@ -274,8 +338,10 @@ def main():
     ctx.media.changed.connect(on_media)
 
     def on_cover(img):
+        ctx.media_cover = img
         compact.set_cover(img)
         P["home"].media.set_cover(img)
+        P["music"].set_cover(img)
         island._kick()
     ctx.media.cover_changed.connect(on_cover)
 
@@ -298,8 +364,14 @@ def main():
         vol_state["last"] = key
     ctx.audio.volume_changed.connect(on_volume)
     compact.set_view(cfg.get("island.compact_view", "clock"))
+    apply_ball_cfg()
 
     def on_wheel(d):
+        if compact.mount_active():
+            if compact.switch_mount(1 if d < 0 else -1):
+                cfg.set("island.ball_current", compact.current_func_id(), save=True)
+                island._kick()
+            return
         v = compact.cycle_view(d)
         cfg.set("island.compact_view", v)
         island._kick()
@@ -361,6 +433,14 @@ def main():
         if d.get("ok") or d.get("temp") is not None:
             g, fam = weather_glyph(d.get("icon"))
             compact.weather = (g, f"{round(d.get('temp', 0))}°", fam)
+            compact.weather_desc = d.get("desc") or ""
+            if d.get("icon"):
+                compact.weather_icon = d.get("icon")
+            city = d.get("name") or d.get("city")
+            if city:
+                compact.weather_city = city
+            compact.wind_deg = d.get("wind_deg")
+            compact.wind_level = beaufort(d.get("wind"))
         island._kick()
     ctx.weather.updated.connect(on_weather)
 
@@ -604,6 +684,37 @@ def main():
                                island.set_grid(bool(on), int(cfg.get("dev.grid_step", 20)))),
         "get_station_action": lambda: str(cfg.get("station.drag_action", "copy") or "copy"),
         "station_action": lambda a: cfg.set("station.drag_action", "move" if a == "move" else "copy"),
+        "get_ball_enabled": lambda: bool(cfg.get("island.ball_enabled", True)),
+        "ball_enabled": lambda on: (cfg.set("island.ball_enabled", bool(on)), apply_ball_cfg()),
+        "get_ball_loop": lambda: bool(cfg.get("island.ball_loop", False)),
+        "ball_loop": lambda on: (cfg.set("island.ball_loop", bool(on)), apply_ball_cfg(),
+                                 island._kick(), island.update()),
+        "get_clock_seconds": lambda: bool(cfg.get("island.clock_seconds", True)),
+        "clock_seconds": lambda on: (cfg.set("island.clock_seconds", bool(on)),
+                                     island._kick(), island.update()),
+        "get_clock_center": lambda: bool(cfg.get("island.clock_center", False)),
+        "clock_center": lambda on: (cfg.set("island.clock_center", bool(on)),
+                                    island._kick(), island.update()),
+        "get_clock_ball": lambda: str(cfg.get("island.clock_ball_style", "digits") or "digits"),
+        "clock_ball": lambda s: (cfg.set("island.clock_ball_style", s if s in CLOCK_BALL_IDS else "digits"),
+                                 island._kick(), island.update()),
+        "get_clock_ampm": lambda: bool(cfg.get("island.clock_ampm", False)),
+        "clock_ampm": lambda on: (cfg.set("island.clock_ampm", bool(on)),
+                                  island._kick(), island.update()),
+        "get_weather_items": lambda: [k for k in WEATHER_ITEM_IDS
+                                      if k in (cfg.get("island.weather_items", WEATHER_DEFAULT_ITEMS) or [])],
+        "weather_items": lambda lst: (cfg.set("island.weather_items",
+                                              [k for k in WEATHER_ITEM_IDS if k in (lst or [])]),
+                                      island._kick(), island.update()),
+        "get_weather_ball": lambda: str(cfg.get("island.weather_ball_item", "temp") or "temp"),
+        "weather_ball": lambda s: (cfg.set("island.weather_ball_item", "wind" if s == "wind" else "temp"),
+                                   island._kick(), island.update()),
+        "get_ball_mounted": lambda: list(cfg.get("island.ball_mounted", []) or []),
+        "ball_mounted": set_ball_mounted,
+        "get_ball_available": lambda: list(ball_available()),
+        "ball_available": set_ball_available,
+        "get_home_opt": lambda k: bool(cfg.get(f"home.{k}", True)),
+        "set_home_opt": lambda k, on: (cfg.set(f"home.{k}", bool(on)), P["home"].apply_home_cfg()),
         "get_grid_step": lambda: int(cfg.get("dev.grid_step", 20)),
         "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
                                 island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),
@@ -661,7 +772,7 @@ def main():
 
     # ---------------- 收起态：时间天气与小形象每隔几十秒自动轮换 ----------------
     def auto_cycle():
-        if island.expanded or island.passthrough() or compact.view not in ("clock", "pet"):
+        if island.expanded or island.passthrough() or compact.mount_active() or compact.view not in ("clock", "pet"):
             return
         compact.set_view("pet" if compact.view == "clock" else "clock")
         island._kick()

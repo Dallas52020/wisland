@@ -644,13 +644,64 @@ class HomePage(Page):
         self.ask_row = hbox(None, ask_inner, None, spacing=8)
         # HOME_ALIGN_STRETCH: None -> addStretch(1)，多余空间给拉升项，首行贴顶、问问小鲸仍贴底
         step = self._grid_step()
+        # HOME_CUSTOM: 各区块用独立行容器包裹，便于按设置整行显隐（隐藏后布局自动收缩）
+        # HOME_CUSTOM: 小形象放进占位容器，隐藏小形象时占位容器仍撑住拉升格，左右卡片不跑位
+        self.pet_slot = QtWidgets.QWidget(self)
+        self.pet_slot_lay = hbox(self.pet, spacing=0)
+        self.pet_slot.setLayout(self.pet_slot_lay)
+        self.top_row = QtWidgets.QWidget(self)
+        self.top_lay = hbox(self.media, (self.pet_slot, 1), self.actions, spacing=step)
+        self.top_lay.setContentsMargins(0, 0, 0, 0)
+        self.top_row.setLayout(self.top_lay)
+        self.top_row.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.ask_wrap = QtWidgets.QWidget(self)
+        self.ask_row.setContentsMargins(0, 0, 0, 0)
+        self.ask_wrap.setLayout(self.ask_row)
+        self.ask_wrap.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
         # CONTAINER_SHAPE: 行间距严格 1 格，不再插拉伸项（否则会产生 2 格空隙）
-        lay = vbox(hbox(self.media, (self.pet, 1), self.actions, spacing=step), self.strip,
-                   self.ask_row, spacing=step)
+        lay = vbox(self.top_row, self.strip, self.ask_wrap, None, spacing=step)   # 尾部拉伸吃掉余量，行高按内容精确
         # HOME_ALIGN: 左右各留 1 格（内容区自身还有 12px 内距）
         lay.setContentsMargins(max(0, self._grid_step() - 12), 0, max(0, self._grid_step() - 12), 0)
         self.setLayout(lay)
         self._build_ask_panel()
+        self.apply_home_cfg()
+
+    # ---------- HOME_CUSTOM: 主页自定义显示内容 ----------
+    HOME_SECTIONS = ("show_media", "show_actions", "show_pet", "show_launcher", "show_ask")
+
+    def _home_opt(self, key: str) -> bool:
+        try:
+            return bool(cfg.get(f"home.{key}", True))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def apply_home_cfg(self):
+        """HOME_CUSTOM: 按设置显示 / 隐藏主页各区块；整行都隐藏时行容器一并隐藏。"""
+        show_media = self._home_opt("show_media")
+        show_actions = self._home_opt("show_actions")
+        show_pet = self._home_opt("show_pet")
+        show_launcher = self._home_opt("show_launcher")
+        show_ask = self._home_opt("show_ask")
+        self.media.setVisible(show_media)
+        self.actions.setVisible(show_actions)
+        self.pet.setVisible(show_pet)
+        self.top_row.setVisible(show_media or show_actions or show_pet)
+        self.strip.setVisible(show_launcher)
+        self.ask_wrap.setVisible(show_ask)
+        if not show_ask:
+            p = getattr(self, "ask_panel", None)
+            if p is not None and p.isVisible():
+                p.hide()
+        self.schedule_fit()
+        self._snap_grid()
+        QtCore.QTimer.singleShot(0, self._snap_grid)     # 显隐切换后布局稳定再吸附一次，确保输入框贴网格
+
+    def content_height(self) -> int:
+        # HOME_CUSTOM: 所有区块都关闭时收成最小高度（页面可见时才按可见性判断）
+        if self.isVisible() and not (self.top_row.isVisible() or self.strip.isVisible()
+                                     or self.ask_wrap.isVisible()):
+            return int(self.fit_min)
+        return super().content_height()
 
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
@@ -696,7 +747,7 @@ class HomePage(Page):
         self.strip.apply_step(step)
         if any(w.width() != btn for w in self._launch_widgets):
             self._layout_launchers(animate=False)
-        row_lay = self.layout().itemAt(0).layout()
+        row_lay = self.top_row.layout() if hasattr(self, "top_row") else None
         if row_lay is not None and row_lay.spacing() != step:
             row_lay.setSpacing(step)
         if self.layout().spacing() != step:
@@ -711,6 +762,8 @@ class HomePage(Page):
         m = lay.contentsMargins()
         if m.left() != want or m.right() != want:
             lay.setContentsMargins(want, 0, want, 0)
+            lay.invalidate()
+            lay.activate()
         # HOME_GRID_LOOP: 卡片吸附迭代收敛 + 尺寸变化防抖重吸附
         ask_h = step * 3  # CONTAINER_SHAPE: 胶囊高 3 格
         ask_w = self._ask_row_w()
@@ -728,20 +781,27 @@ class HomePage(Page):
 
     def _snap_ask_row(self, target, step):
         """把问问小鲸整行吸附到网格线（横竖都压线，保持居中观感）。"""
-        for _ in range(4):
-            QtWidgets.QApplication.processEvents()
-            p = self.ask_edit.mapTo(target, QtCore.QPoint(0, 0))
-            dx = (-p.x()) % step
-            if dx > step // 2:
-                dx -= step
-            dy = (-p.y()) % step
-            if dy > step // 2:
-                dy -= step
-            if dx == 0 and dy == 0:
-                break
-            am = self.ask_row.contentsMargins()
-            self.ask_row.setContentsMargins(max(0, am.left() + dx), max(0, am.top() + dy),
-                                            max(0, am.right() - dx), max(0, am.bottom() - dy))
+        self.ask_row.setContentsMargins(0, 0, 0, 0)     # HOME_CUSTOM: 每次从零重算，避免多次吸附累计漂移
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+        QtWidgets.QApplication.processEvents()
+        if not self.ask_wrap.isVisible():
+            return
+        p = self.ask_edit.mapTo(target, QtCore.QPoint(0, 0))
+        dx = (-p.x()) % step
+        if dx > step // 2:
+            dx -= step
+        # 输入框在行内居中：左右边距差 k 会让内容移动 k/2，所以取 k=2*dx 才能精确平移 dx
+        k = 2 * dx
+        dy = (-p.y()) % step
+        if dy > step // 2:
+            dy -= step
+        self.ask_row.setContentsMargins(max(0, k), max(0, dy), max(0, -k), max(0, -dy))
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
     def _build_ask_panel(self):
         """ASK_PANEL: 小鲸回答浮层，贴输入框上方、不进布局（不挤压卡片）。"""
         panel = Card(self, 48, glass=True)

@@ -79,7 +79,7 @@ def write_cache_cleanup(payload, rules):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="1.7.0")
+    parser.add_argument("--version", default="1.8.0")
     parser.add_argument("--iscc", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--embed-zip", type=Path, help="Use an already-downloaded official archive")

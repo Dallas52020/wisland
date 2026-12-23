@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp, ease_out
+from .compact import (CLOCK_BALL_STYLES, FUNC_NAMES, FUNC_ORDER, WEATHER_DEFAULT_ITEMS, WEATHER_ITEM_IDS,
+                      WEATHER_ITEMS, paint_clock_ball)
 from .theme import G, W, PALETTES, icon_font, theme, ui_font
 from .iosicons import draw_icon
 from .widgets import IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
@@ -24,12 +27,13 @@ STYLE_LABELS = ["吸附", "悬浮"]
 # 一级分类：id / 标题 / 图标 / 副标题
 CATEGORIES = [
     ("appearance", "外观", "sun", "主题 · 展开方式"),
+    ("home", "主页", "home", "自定义主页显示内容"),
     ("pages", "功能中心", "apps", "各页面显示开关"),
+    ("mount", "功能挂载", "mount", "可挂载为灵动球的功能"),
     ("behavior", "行为", "pointer", "细边 · 穿透 · 置顶 · 居中"),
     ("music", "音乐", "music", "播放列表文件夹"),
-    ("system", "系统", "gear", "配置 · 目录 · 自启"),
+    ("system", "系统", "gear", "配置 · 目录 · 软件更新"),
     ("version", "版本", "info", "版本信息 · 更新记录"),
-    ("update", "软件更新", "update", "检查更新 · 下载最新版"),
     ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
     ("test", "测试", "sliders", "液态玻璃控件样张"),  # TRIAL_PAGE_01
 ]
@@ -309,6 +313,123 @@ class ThemePicker(QtWidgets.QWidget):
             p.drawText(lb, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, THEME_SHORT.get(key, key))
 
 
+class ClockBallPicker(QtWidgets.QWidget):
+    """CLOCK_BALL_PICKER: 时钟灵动球样式选择器——两行圆角正方形预览（4 + 4），点击切换。"""
+    SQ = 56          # 正方形边长
+    GAP = 12         # 横向间距
+    VGAP = 10        # 两行间距
+    LABEL_H = 16     # 名称高度
+    RAD = 16         # 圆角
+    DEMO = time.struct_time((2026, 1, 1, 9, 24, 36, 3, 1, -1))   # 预览固定时间 9:24:36
+
+    picked = QtCore.Signal(str)
+
+    def __init__(self, current: str = "digits", parent=None):
+        super().__init__(parent)
+        self.ids = [k for k, _ in CLOCK_BALL_STYLES]
+        self.labels = dict(CLOCK_BALL_STYLES)
+        self.current = current if current in self.ids else "digits"
+        self.hover = -1
+        self.setMouseTracking(True)
+        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(2 * (self.SQ + 6 + self.LABEL_H) + self.VGAP)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        theme.changed.connect(self.update)
+
+    def _rects(self):
+        out = []
+        rows = [self.ids[:4], self.ids[4:]]
+        w = float(self.width())
+        row_h = self.SQ + 6 + self.LABEL_H
+        y = 0.0
+        for row in rows:
+            rw = len(row) * self.SQ + (len(row) - 1) * self.GAP
+            x0 = (w - rw) / 2.0
+            for j, key in enumerate(row):
+                x = x0 + j * (self.SQ + self.GAP)
+                out.append((key, QtCore.QRectF(x, y, self.SQ, self.SQ),
+                            QtCore.QRectF(x, y + self.SQ + 4, self.SQ, self.LABEL_H)))
+            y += row_h + self.VGAP
+        return out
+
+    def _hit(self, pos) -> int:
+        for i, (_key, sq, lb) in enumerate(self._rects()):
+            if sq.contains(pos) or lb.contains(pos):
+                return i
+        return -1
+
+    def set_current(self, key: str):
+        key = key if key in self.ids else "digits"
+        if key != self.current:
+            self.current = key
+            self.update()
+
+    def pick(self, key: str):
+        if key not in self.ids:
+            return
+        self.current = key
+        self.picked.emit(key)
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        i = self._hit(e.position())
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, e):
+        if self.hover != -1:
+            self.hover = -1
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == QtCore.Qt.MouseButton.LeftButton:
+            i = self._hit(e.position())
+            if i >= 0:
+                self.pick(self.ids[i])
+
+    def paintEvent(self, e):
+        p = painter(self)
+        dark = theme.dark
+        bg_top = QtGui.QColor("#17181f") if dark else QtGui.QColor("#f7f8fb")
+        bg_bot = QtGui.QColor("#050508") if dark else QtGui.QColor("#e1e5ef")
+        fg = QtGui.QColor(255, 255, 255) if dark else QtGui.QColor(20, 22, 28)
+        fg2 = QtGui.QColor(255, 255, 255, 178) if dark else QtGui.QColor(20, 22, 28, 178)
+        for i, (key, sq, lb) in enumerate(self._rects()):
+            selected = key == self.current
+            hovered = i == self.hover
+            path = QtGui.QPainterPath()
+            path.addRoundedRect(sq, self.RAD, self.RAD)
+            p.save()
+            p.setClipPath(path)
+            g = QtGui.QLinearGradient(sq.topLeft(), sq.bottomRight())
+            g.setColorAt(0.0, bg_top)
+            g.setColorAt(1.0, bg_bot)
+            p.fillRect(sq, g)
+            paint_clock_ball(p, sq.adjusted(7, 7, -7, -7), key, fg=fg, fg2=fg2, lt=self.DEMO)
+            p.restore()
+            if selected:
+                pen = QtGui.QPen(QtGui.QColor("#4f8cff"), 2.2)
+            elif hovered:
+                pen = QtGui.QPen(theme.text(0.55), 1.4)
+            else:
+                pen = QtGui.QPen(theme.text(0.16), 1.0)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+            if selected:
+                bc = QtCore.QPointF(sq.right() - 10, sq.top() + 10)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QtGui.QBrush(QtGui.QColor("#4f8cff")))
+                p.drawEllipse(bc, 7, 7)
+                p.setPen(QtGui.QColor("white"))
+                p.setFont(icon_font(8))
+                p.drawText(QtCore.QRectF(bc.x() - 7, bc.y() - 7, 14, 14), Qt.AlignmentFlag.AlignCenter, G.CHECK)
+            p.setFont(ui_font(10.5, W.Medium if selected else W.Normal))
+            p.setPen(theme.text(0.95 if selected else (0.8 if hovered else 0.65)))
+            p.drawText(lb, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, self.labels.get(key, key))
+
+
 class PageSortRow(QtWidgets.QWidget, Themed):
     """PAGE_SORT: 功能中心排序行——普通态为开关行，排序态左侧出现拖动点并支持按住拖动。"""
     toggled = QtCore.Signal(str, bool)
@@ -523,6 +644,249 @@ class PageSortList(QtWidgets.QWidget):
             self._dragging = False
             self._drag_row = None
             self.order_changed.emit([r.key for r in self._order])
+        else:
+            self._drag_row = None
+
+
+class MountSortRow(QtWidgets.QWidget, Themed):
+    """FUNC_ENTRY: 功能挂载入口行（图标 + 标题 + 副标题 + 右箭头）；排序态左侧出现拖动点并支持拖动。"""
+    clicked = QtCore.Signal(str)
+    drag_press = QtCore.Signal(object, QtCore.QPoint)
+    drag_move = QtCore.Signal(object, QtCore.QPoint)
+    drag_release = QtCore.Signal(object)
+    H = 52
+
+    def __init__(self, fid: str, title: str, icon_name: str, subtitle: str, parent=None):
+        super().__init__(parent)
+        self.fid = fid
+        self.title = title
+        self.icon_name = icon_name
+        self.subtitle = subtitle
+        self.mounted = True   # MOUNT_DOT: 已挂载时右侧显示小绿点
+        self.sorting = False
+        self.dragging = False
+        self._hover = False
+        self.setFixedHeight(self.H)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._hook_theme()
+
+    def set_sorting(self, on: bool):
+        self.sorting = bool(on)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if on else Qt.CursorShape.PointingHandCursor)
+        self.update()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mousePressEvent(self, e):
+        if self.sorting and e.button() == QtCore.Qt.MouseButton.LeftButton:
+            self.drag_press.emit(self, e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.sorting:
+            if e.buttons() & QtCore.Qt.MouseButton.LeftButton:
+                self.drag_move.emit(self, e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self.sorting:
+            self.drag_release.emit(self)
+            e.accept()
+            return
+        if e.button() == QtCore.Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit(self.fid)
+        e.accept()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self._hover or self.dragging:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.hover() if not self.dragging else theme.card(1.6))
+            p.drawRoundedRect(r, 10, 10)
+        off = 22 if self.sorting else 0
+        if self.sorting:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.text(0.82 if self.dragging else 0.42))
+            cx, cy = r.x() + 12, r.center().y()
+            for dy in (-5.0, 0.0, 5.0):
+                for dx in (-2.5, 2.5):
+                    p.drawEllipse(QtCore.QPointF(cx + dx, cy + dy), 1.35, 1.35)
+        # 图标圆底（沿用一级分类行样式）
+        ib = QtCore.QRectF(r.x() + 10 + off, r.center().y() - 14, 28, 28)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.fill())
+        p.drawRoundedRect(ib, 9, 9)
+        icon_bg = theme.fill()
+        icon_fg = theme.pill_text()
+        if abs(icon_fg.lightness() - icon_bg.lightness()) < 80:
+            icon_fg = theme.on_fg()
+        if abs(icon_fg.lightness() - icon_bg.lightness()) < 80:
+            icon_fg = QtGui.QColor(20, 20, 24) if icon_bg.lightness() >= 128 else theme.text()
+        draw_icon(p, self.icon_name, ib, icon_fg)
+        p.setFont(ui_font(13, W.Medium))
+        p.setPen(theme.text(0.95))
+        p.drawText(QtCore.QRectF(ib.right() + 12, r.y() + 6, r.width() - 90 - off, 20),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
+        p.setFont(ui_font(10.5))
+        p.setPen(theme.text(0.5))
+        p.drawText(QtCore.QRectF(ib.right() + 12, r.y() + 26, r.width() - 90 - off, 18),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.subtitle)
+        if self.mounted:
+            # MOUNT_DOT: 已挂载功能在右侧（箭头左侧）显示小绿点
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(48, 209, 88))
+            p.drawEllipse(QtCore.QPointF(r.right() - 40, r.center().y()), 3.2, 3.2)
+        draw_icon(p, "chevron_right", QtCore.QRectF(r.right() - 30, r.y(), 22, r.height()), theme.text(0.4))
+
+
+class MountSortList(QtWidgets.QWidget):
+    """FUNC_ENTRY: 功能挂载入口列表，支持按「排序」后拖动换位并动画让位。"""
+    PITCH = 56   # 行高 52 + 间距 4
+    order_changed = QtCore.Signal(list)
+
+    def __init__(self, entries: list[tuple[str, str, str, str]], parent=None):
+        super().__init__(parent)
+        self.rows: list[MountSortRow] = []
+        self._order: list[MountSortRow] = []
+        self._sorting = False
+        self._drag_row: MountSortRow | None = None
+        self._press_gp = QtCore.QPoint()
+        self._drag_off = 0
+        self._dragging = False
+        self.setFixedHeight(max(0, len(entries) * self.PITCH - 4))
+        for fid, title, icon_name, subtitle in entries:
+            row = MountSortRow(fid, title, icon_name, subtitle, self)
+            row.clicked.connect(self._on_clicked)
+            row.drag_press.connect(self._on_press)
+            row.drag_move.connect(self._on_move)
+            row.drag_release.connect(self._on_release)
+            self.rows.append(row)
+            self._order.append(row)
+        self._place_all(False)
+
+    def _on_clicked(self, fid: str):
+        cb = getattr(self, "click_cb", None)
+        if callable(cb):
+            cb(fid)
+
+    def by_fid(self) -> dict[str, MountSortRow]:
+        return {r.fid: r for r in self.rows}
+
+    def set_order(self, keys: list[str], animate: bool = False):
+        by = self.by_fid()
+        order = [by[k] for k in keys if k in by]
+        order += [r for r in self.rows if r not in order]
+        self._order = order
+        self._place_all(animate)
+
+    def _slot_y(self, i: int) -> int:
+        return i * self.PITCH
+
+    @staticmethod
+    def _stop_anim(row):
+        anim = getattr(row, "_pos_anim", None)
+        if anim is not None:
+            anim.stop()
+            anim.deleteLater()
+            row._pos_anim = None
+
+    def _animate_row(self, row, target: QtCore.QPoint, ms: int = 150):
+        self._stop_anim(row)
+        if row.pos() == target:
+            return
+        anim = QtCore.QPropertyAnimation(row, b"pos", self)
+        anim.setDuration(ms)
+        anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        anim.setStartValue(row.pos())
+        anim.setEndValue(target)
+        row._pos_anim = anim
+        anim.start()
+
+    def _place_all(self, animate: bool):
+        w = max(10, self.width())
+        for i, r in enumerate(self._order):
+            r.setFixedWidth(w)
+            if animate:
+                self._animate_row(r, QtCore.QPoint(0, self._slot_y(i)))
+            else:
+                self._stop_anim(r)
+                r.move(0, self._slot_y(i))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if not self._dragging:
+            self._place_all(False)
+
+    def set_sorting(self, on: bool):
+        self._sorting = bool(on)
+        if not on:
+            self._dragging = False
+            self._drag_row = None
+            self._place_all(False)
+        for r in self.rows:
+            r.set_sorting(self._sorting)
+
+    def _on_press(self, row: MountSortRow, gp: QtCore.QPoint):
+        if not self._sorting:
+            return
+        self._drag_row = row
+        self._press_gp = gp
+        local = self.mapFromGlobal(gp)
+        self._drag_off = local.y() - row.y()
+        self._dragging = False
+
+    def _on_move(self, row: MountSortRow, gp: QtCore.QPoint):
+        if not self._sorting or row is not self._drag_row:
+            return
+        if not self._dragging and abs(gp.y() - self._press_gp.y()) < 4:
+            return
+        if not self._dragging:
+            self._dragging = True
+            row.dragging = True
+            row.raise_()
+            row.setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
+            row.update()
+        local = self.mapFromGlobal(gp)
+        y = local.y() - self._drag_off
+        n = len(self._order)
+        max_y = max(0, (n - 1) * self.PITCH)
+        y = int(max(0, min(max_y, y)))
+        self._stop_anim(row)
+        row.move(0, y)
+        idx = int(max(0, min(n - 1, row.y() / self.PITCH + 0.5)))
+        cur = self._order.index(row)
+        if idx != cur:
+            self._order.remove(row)
+            self._order.insert(idx, row)
+            for i, r in enumerate(self._order):
+                if r is row:
+                    continue
+                self._animate_row(r, QtCore.QPoint(0, self._slot_y(i)))
+
+    def _on_release(self, row: MountSortRow):
+        if not self._sorting or row is not self._drag_row:
+            return
+        if self._dragging:
+            idx = self._order.index(row)
+            row.dragging = False
+            row.setCursor(QtCore.Qt.CursorShape.OpenHandCursor)
+            row.update()
+            self._animate_row(row, QtCore.QPoint(0, self._slot_y(idx)), 130)
+            self._dragging = False
+            self._drag_row = None
+            self.order_changed.emit([r.fid for r in self._order])
         else:
             self._drag_row = None
 
@@ -812,7 +1176,9 @@ class SettingsPanel(QtWidgets.QWidget):
         # ---- 二级：各分类页 ----
         self.detail_pages: dict[str, QtWidgets.QWidget] = {}
         self.detail_pages["appearance"] = self._page_appearance()
+        self.detail_pages["home"] = self._page_home()
         self.detail_pages["pages"] = self._page_pages()
+        self.detail_pages["mount"] = self._page_mount()
         self.detail_pages["behavior"] = self._page_behavior()
         self.detail_pages["music"] = self._page_music()
         self.detail_pages["system"] = self._page_system()
@@ -830,6 +1196,17 @@ class SettingsPanel(QtWidgets.QWidget):
         self._ap_page_idx = self.stack.addWidget(self._page_appearance_page())  # APPEARANCE_PAGES_SUBPAGE
         self._button_idx = self.stack.addWidget(self._page_button_container())  # CONTAINER_BUTTON_SUBPAGE
         self._capsule_idx = self.stack.addWidget(self._page_capsule_container())  # CONTAINER_CAPSULE_SUBPAGE
+        # UPDATE_IN_SYSTEM: 软件更新不再是根分类，作为「系统 → 软件更新」子页加入栈
+        self._update_idx = self.stack.addWidget(self.detail_pages["update"])
+        # BALL_MOUNT: 行为 → 灵动球 子页
+        self._ball_idx = self.stack.addWidget(self._page_ball())
+        # FUNC_ENTRY: 功能挂载 → 各功能子页（时钟含细化设置）
+        self._func_pages: dict[str, int] = {}
+        self._clock_idx = self.stack.addWidget(self._page_clock())
+        self._func_pages["clock"] = self._clock_idx
+        for _fid in FUNC_ORDER:
+            if _fid != "clock":
+                self._func_pages[_fid] = self.stack.addWidget(self._page_func_subpage(_fid))
 
         self.setLayout(vbox(header, self.bridge_label, 4, (self.stack, 1),
                             spacing=5, margins=(16, 14, 16, 14)))
@@ -869,6 +1246,29 @@ class SettingsPanel(QtWidgets.QWidget):
                           self.button_entry, self.capsule_entry,
                           self.card_entry, self.page_entry, None)
         return self._scroll_wrap(page)
+
+    def _page_home(self):
+        """HOME_CUSTOM: 主页自定义——各区块显示开关。"""
+        opts = (("show_media", "播放卡片"), ("show_actions", "快捷操作"), ("show_pet", "小形象"),
+                ("show_launcher", "启动器快捷方式"), ("show_ask", "问问小鲸"))
+        rows = QtWidgets.QVBoxLayout()
+        rows.setSpacing(2)
+        rows.setContentsMargins(0, 0, 0, 0)
+        self.home_toggles: dict[str, Toggle] = {}
+        for key, label in opts:
+            on = bool(self.cb.get("get_home_opt", lambda k: True)(key))
+            t = Toggle(label, on)
+            t.setFixedHeight(28)
+            t.setMinimumWidth(0)
+            t.setMaximumWidth(16777215)
+            t.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+            t.changed.connect(lambda v, k=key: self.cb.get("set_home_opt", lambda kk, on: None)(k, bool(v)))
+            self.home_toggles[key] = t
+            rows.addWidget(t)
+        box = QtWidgets.QWidget()
+        box.setLayout(rows)
+        return self._wrap(Label("主页显示内容", 12, level=2), box,
+                          Label("关闭后该区块不再出现在主页，页面高度自动收缩", 11.5, level=3), None)
 
     def _ui_slider(self, key: str, lo: float, hi: float, default: float, fmt, tip: str = ""):
         """CARD_TUNE_SLIDERS: 通用参数滑块：拖动实时预览，松手保存到 ui.<key>。"""
@@ -1162,9 +1562,426 @@ class SettingsPanel(QtWidgets.QWidget):
         self.station_seg.set_index(1 if _act == "move" else 0)
         self.station_seg.changed.connect(
             lambda i: self.cb.get("station_action", lambda a: None)("move" if i else "copy"))
-        return self._wrap(Label("交互与显示", 12, level=2), box,
+        # BALL_MOUNT: 灵动球入口子页
+        self.ball_entry = CategoryRow("__ball__", "灵动球", "apps", "挂载功能 · 左右邻位切换")
+        self.ball_entry.clicked.connect(lambda _cid: self._open_ball_settings())
+        return self._wrap(Label("交互与显示", 12, level=2), box, self.ball_entry,
                           Label("拖入中转站动作", 12, level=2), self.station_seg,
                           Label("复制：保留原文件；移动：会把原文件移入中转站", 11.5, level=3), None)
+
+    # ---------- BALL_AVAILABLE: 功能区「功能挂载」 ----------
+    # ---------- 功能挂载入口 / 子页 ----------
+    _FUNC_ICONS = {"clock": "clock", "weather": "weather", "date": "date", "music": "music"}
+    _FUNC_DESC = {"weather": "图标 + 温度", "date": "月 / 日", "music": "播放 / 暂停"}
+
+    def _ordered_func_ids(self) -> list[str]:
+        """FUNC_ENTRY: 功能挂载列表顺序：已挂载（ball_mounted 顺序）在前，其余按 FUNC_ORDER 在后。"""
+        mounted = self._ball_mounted_now()
+        return mounted + [f for f in FUNC_ORDER if f not in mounted]
+
+    def _func_subtitle(self, fid: str) -> str:
+        on = fid in self._ball_available_now()
+        if fid == "clock":
+            style = str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits")
+            bits = [dict(CLOCK_BALL_STYLES).get(style, "纯数字")]
+            if bool(self.cb.get("get_clock_seconds", lambda: True)()):
+                bits.append("秒")
+            if bool(self.cb.get("get_clock_center", lambda: False)()):
+                bits.append("居中")
+            if bool(self.cb.get("get_clock_ampm", lambda: False)()):
+                bits.append("AM/PM")
+            desc = " · ".join(bits)
+        elif fid == "weather":
+            labels = dict(WEATHER_ITEMS)
+            names = [labels.get(k, k) for k in self._weather_items_now()]
+            if len(names) > 3:
+                desc = " · ".join(names[:3]) + " …"
+            else:
+                desc = " · ".join(names) if names else "未选择显示项"
+        else:
+            desc = self._FUNC_DESC.get(fid, "")
+        return ("已挂载 · " if on else "未挂载 · ") + desc
+
+    def _page_mount(self):
+        """BALL_AVAILABLE: 设置 → 功能挂载——功能入口（各自子页设置）+ 拖动排序 + 切换方式。"""
+        self.mount_func_toggles: dict[str, Toggle] = {}
+        entries = [(fid, FUNC_NAMES.get(fid, fid), self._FUNC_ICONS.get(fid, "mount"),
+                    self._func_subtitle(fid))
+                   for fid in self._ordered_func_ids()]
+        self.mount_list = MountSortList(entries)
+        self.mount_list.click_cb = self._open_func_settings
+        self.mount_list.order_changed.connect(self._on_mount_order_changed)
+        self.mount_rows = self.mount_list.by_fid()
+        _avail = set(self._ball_available_now())
+        for _r in self.mount_list.rows:
+            _r.mounted = _r.fid in _avail
+        self.mount_clock_entry = self.mount_rows.get("clock")   # 兼容旧属性
+        self._mount_sorting = False
+        self.mount_sort_btn = PillButton("排序", G.SLIDERS, height=28)
+        self.mount_sort_btn.clicked.connect(self._toggle_mount_sort)
+        header = hbox(Label("可挂载为灵动球的功能", 12, level=2), None, self.mount_sort_btn, spacing=8)
+        # BALL_LOOP_SETTING: 切换方式控件放在「功能挂载」页：左「到头停住」/ 右「环形循环」
+        self.mount_loop_seg = Segmented(["到头停住", "环形循环"], height=28)
+        self.mount_loop_seg.set_index(1 if self.cb.get("get_ball_loop", lambda: False)() else 0)
+        self.mount_loop_seg.changed.connect(lambda i: self.cb.get("ball_loop", lambda x: None)(i == 1))
+        return self._scroll_wrap(self._wrap(
+            header, self.mount_list,
+            Label("切换方式", 12, level=2), self.mount_loop_seg,
+            Label("到头停住：两端不回绕，端点侧不显示球", 11.5, level=3),
+            None))
+
+    def _toggle_mount_sort(self):
+        """FUNC_ENTRY: 「排序」按钮切换拖动排序态。"""
+        self._mount_sorting = not getattr(self, "_mount_sorting", False)
+        on = self._mount_sorting
+        self.mount_list.set_sorting(on)
+        self.mount_sort_btn.set_text("完成" if on else "排序")
+
+    def _on_mount_order_changed(self, keys: list[str]):
+        cur = set(self._ball_mounted_now())
+        order = [k for k in keys if k in cur]
+        if order:
+            self.cb.get("ball_mounted", lambda x: None)(order)
+        self._refresh_mount_toggles()
+
+    def _page_clock(self):
+        """FUNC_ENTRY: 功能挂载 → 时钟 子页（挂载开关 + 灵动岛/灵动球时钟细化设置）。"""
+        self.mount_clock_toggle = Toggle("可挂载为灵动球", "clock" in self._ball_available_now())
+        self.mount_clock_toggle.setFixedHeight(28)
+        self.mount_clock_toggle.setMinimumWidth(0)
+        self.mount_clock_toggle.setMaximumWidth(16777215)
+        self.mount_clock_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                              QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mount_clock_toggle.changed.connect(lambda on: self._set_ball_available("clock", bool(on)))
+        self.mount_func_toggles["clock"] = self.mount_clock_toggle
+        # CLOCK_MOUNT: 灵动岛时钟细化设置
+        clock_rows = QtWidgets.QVBoxLayout()
+        clock_rows.setSpacing(2)
+        clock_rows.setContentsMargins(0, 0, 0, 0)
+        self.mount_clock_seconds = Toggle("显示秒", bool(self.cb.get("get_clock_seconds", lambda: True)()))
+        self.mount_clock_seconds.setFixedHeight(28)
+        self.mount_clock_seconds.setMinimumWidth(0)
+        self.mount_clock_seconds.setMaximumWidth(16777215)
+        self.mount_clock_seconds.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                               QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mount_clock_seconds.changed.connect(
+            lambda on: (self.cb.get("clock_seconds", lambda x: None)(bool(on)), self._refresh_func_entries()))
+        self.mount_clock_center = Toggle("居中显示", bool(self.cb.get("get_clock_center", lambda: False)()))
+        self.mount_clock_center.setFixedHeight(28)
+        self.mount_clock_center.setMinimumWidth(0)
+        self.mount_clock_center.setMaximumWidth(16777215)
+        self.mount_clock_center.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                              QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mount_clock_center.changed.connect(
+            lambda on: (self.cb.get("clock_center", lambda x: None)(bool(on)), self._refresh_func_entries()))
+        # CLOCK_AMPM: 12 小时制 + AM/PM 显示开关
+        self.mount_clock_ampm = Toggle("显示 AM / PM", bool(self.cb.get("get_clock_ampm", lambda: False)()))
+        self.mount_clock_ampm.setFixedHeight(28)
+        self.mount_clock_ampm.setMinimumWidth(0)
+        self.mount_clock_ampm.setMaximumWidth(16777215)
+        self.mount_clock_ampm.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                            QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mount_clock_ampm.changed.connect(
+            lambda on: (self.cb.get("clock_ampm", lambda x: None)(bool(on)), self._refresh_func_entries()))
+        clock_rows.addWidget(self.mount_clock_seconds)
+        clock_rows.addWidget(self.mount_clock_center)
+        clock_rows.addWidget(self.mount_clock_ampm)
+        clock_box = QtWidgets.QWidget()
+        clock_box.setLayout(clock_rows)
+        # CLOCK_BALL_PICKER: 灵动球样式改为圆角正方形预览（8 种），点击即切换
+        self.mount_clock_ball = ClockBallPicker(
+            str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits"))
+        self.mount_clock_ball.picked.connect(
+            lambda key: (self.cb.get("clock_ball", lambda x: None)(key), self._refresh_func_entries()))
+        return self._scroll_wrap(self._wrap(
+            Label("挂载", 12, level=2), self.mount_clock_toggle,
+            Label("关闭后将从「灵动球」挂载列表移除", 11.5, level=3),
+            Label("灵动岛", 12, level=2), clock_box,
+            Label("灵动岛：显示秒 / 居中显示 / AM/PM", 11.5, level=3),
+            Label("灵动球样式", 12, level=2), self.mount_clock_ball,
+            None))
+
+    def _page_func_subpage(self, fid: str):
+        """FUNC_ENTRY: 天气 / 日期 / 音乐 挂载子页（挂载开关 + 功能细化设置）。"""
+        name = FUNC_NAMES.get(fid, fid)
+        tg = Toggle("可挂载为灵动球", fid in self._ball_available_now())
+        tg.setFixedHeight(28)
+        tg.setMinimumWidth(0)
+        tg.setMaximumWidth(16777215)
+        tg.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        tg.changed.connect(lambda on, k=fid: self._set_ball_available(k, bool(on)))
+        self.mount_func_toggles[fid] = tg
+        items = [Label("挂载", 12, level=2), tg,
+                 Label("关闭后将从「灵动球」挂载列表移除", 11.5, level=3)]
+        if fid == "weather":
+            # WEATHER_MOUNT: 天气挂载可选显示项（空气质量 / 湿度 / 雨 / 气温 / 紫外线指数 / 风）
+            self.weather_item_toggles: dict[str, Toggle] = {}
+            cur = set(self._weather_items_now())
+            wrows = QtWidgets.QVBoxLayout()
+            wrows.setSpacing(2)
+            wrows.setContentsMargins(0, 0, 0, 0)
+            for key, label in WEATHER_ITEMS:
+                wt = Toggle(label, key in cur)
+                wt.setFixedHeight(28)
+                wt.setMinimumWidth(0)
+                wt.setMaximumWidth(16777215)
+                wt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+                wt.changed.connect(lambda on, k=key: self._set_weather_item(k, bool(on)))
+                self.weather_item_toggles[key] = wt
+                wrows.addWidget(wt)
+            wbox = QtWidgets.QWidget()
+            wbox.setLayout(wrows)
+            # WEATHER_WIND_BALL: 天气灵动球展示哪一项（气温 / 风）
+            self.weather_ball_seg = Segmented(["气温", "风"], height=28)
+            self.weather_ball_seg.set_index(
+                1 if str(self.cb.get("get_weather_ball", lambda: "temp")()) == "wind" else 0)
+            self.weather_ball_seg.changed.connect(
+                lambda i: self.cb.get("weather_ball", lambda x: None)("wind" if i == 1 else "temp"))
+            items += [Label("显示内容", 12, level=2), wbox,
+                      Label("灵动球内容", 12, level=2), self.weather_ball_seg]
+        else:
+            items += [Label(name, 12, level=2),
+                      Label(f"更多{name}设置 · 敬请期待", 11.5, level=3)]
+        items.append(None)
+        return self._scroll_wrap(self._wrap(*items))
+
+    def _weather_items_now(self) -> list[str]:
+        raw = self.cb.get("get_weather_items", lambda: list(WEATHER_DEFAULT_ITEMS))() or []
+        return [k for k in WEATHER_ITEM_IDS if k in raw]
+
+    def _set_weather_item(self, key: str, on: bool):
+        if key not in WEATHER_ITEM_IDS:
+            return
+        cur = self._weather_items_now()
+        if on and key not in cur:
+            cur.append(key)
+        elif not on:
+            cur = [k for k in cur if k != key]
+        self.cb.get("weather_items", lambda lst: None)(cur)
+        self._refresh_func_entries()
+
+    def _open_func_settings(self, fid: str):
+        """FUNC_ENTRY: 功能挂载 → 对应功能子页。"""
+        if fid not in FUNC_NAMES or fid not in getattr(self, "_func_pages", {}):
+            return
+        self._sync_func_controls(fid)
+        self._sub = f"func:{fid}"
+        self._current = "mount"
+        self.title.setText(FUNC_NAMES.get(fid, fid))
+        self.back_btn.setVisible(True)
+        self._slide_to(self._func_pages[fid], 1)
+
+    def _open_clock_settings(self):
+        """CLOCK_ENTRY: 功能挂载 → 时钟 子页（兼容入口）。"""
+        self._open_func_settings("clock")
+
+    def _sync_func_controls(self, fid: str):
+        """FUNC_ENTRY: 打开功能子页时把控件同步为当前配置。"""
+        tg = getattr(self, "mount_func_toggles", {}).get(fid)
+        if tg is not None:
+            want = fid in self._ball_available_now()
+            if bool(tg.on) != want:
+                tg.on = want
+                try:
+                    tg._start_anim(1.0 if want else 0.0)
+                except Exception:  # noqa: BLE001
+                    tg.update()
+        if fid == "weather":
+            cur = set(self._weather_items_now())
+            for key, wt in getattr(self, "weather_item_toggles", {}).items():
+                want = key in cur
+                if bool(wt.on) != want:
+                    wt.on = want
+                    try:
+                        wt._start_anim(1.0 if want else 0.0)
+                    except Exception:  # noqa: BLE001
+                        wt.update()
+            seg = getattr(self, "weather_ball_seg", None)
+            if seg is not None:
+                want_i = 1 if str(self.cb.get("get_weather_ball", lambda: "temp")()) == "wind" else 0
+                if getattr(seg, "index", want_i) != want_i:
+                    seg.set_index(want_i)
+            return
+        if fid != "clock":
+            return
+        for attr, getter, default in (
+                ("mount_clock_seconds", "get_clock_seconds", True),
+                ("mount_clock_center", "get_clock_center", False),
+                ("mount_clock_ampm", "get_clock_ampm", False)):
+            w = getattr(self, attr, None)
+            if w is None:
+                continue
+            want = bool(self.cb.get(getter, lambda d=default: d)())
+            if bool(w.on) != want:
+                w.on = want
+                try:
+                    w._start_anim(1.0 if want else 0.0)
+                except Exception:  # noqa: BLE001
+                    w.update()
+        picker = getattr(self, "mount_clock_ball", None)
+        if picker is not None:
+            picker.set_current(str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits"))
+
+    def _refresh_func_entries(self):
+        """FUNC_ENTRY: 更新功能挂载页各入口副标题（挂载状态 + 当前设置）。"""
+        rows = getattr(self, "mount_rows", None)
+        if not rows:
+            return
+        cur = set(self._ball_available_now())
+        for fid, row in rows.items():
+            sub = self._func_subtitle(fid)
+            on = fid in cur
+            changed = False
+            if row.subtitle != sub:
+                row.subtitle = sub
+                changed = True
+            if row.mounted != on:
+                row.mounted = on
+                changed = True
+            if changed:
+                row.update()
+
+    def _refresh_clock_entry(self):
+        self._refresh_func_entries()
+
+    def _ball_available_now(self) -> list[str]:
+        raw = self.cb.get("get_ball_available", lambda: list(FUNC_ORDER))() or []
+        return [f for f in FUNC_ORDER if f in raw]
+
+    def _set_ball_available(self, fid: str, on: bool):
+        if fid not in FUNC_NAMES:
+            return
+        cur = self._ball_available_now()
+        if on and fid not in cur:
+            cur.append(fid)
+        elif not on:
+            cur = [f for f in cur if f != fid]
+        self.cb.get("ball_available", lambda lst: None)(cur)
+        self._refresh_ball_ui()
+        self._refresh_mount_toggles()
+
+    def _refresh_mount_toggles(self):
+        """BALL_AVAILABLE_SYNC: 「功能挂载」子页开关状态与当前已挂载功能（灵动球出现）保持一致。"""
+        cur = set(self._ball_available_now())
+        for fid, t in getattr(self, "mount_func_toggles", {}).items():
+            want = fid in cur
+            if bool(t.on) != want:
+                t.on = want
+                try:
+                    t._start_anim(1.0 if want else 0.0)
+                except Exception:  # noqa: BLE001
+                    t.update()
+        self._refresh_func_entries()
+        # 挂载顺序变化（如重新开启功能被追加到末尾）时同步列表行顺序
+        lst = getattr(self, "mount_list", None)
+        if lst is not None:
+            ids = self._ordered_func_ids()
+            if [r.fid for r in lst._order] != ids:
+                lst.set_order(ids, animate=lst._sorting)
+
+    def _page_ball(self):
+        """BALL_MOUNT: 灵动球设置子页（开关、挂载列表上移/下移/移除/添加；切换方式已移至「功能挂载」）。"""
+        self.ball_toggle = Toggle("启用挂载功能", bool(self.cb.get("get_ball_enabled", lambda: True)()))
+        self.ball_toggle.setFixedHeight(28)
+        self.ball_toggle.setMinimumWidth(0)
+        self.ball_toggle.setMaximumWidth(16777215)
+        self.ball_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.ball_toggle.changed.connect(lambda on: self.cb.get("ball_enabled", lambda x: None)(on))
+        self.ball_dyn = QtWidgets.QWidget()
+        self.ball_dyn_lay = QtWidgets.QVBoxLayout(self.ball_dyn)
+        self.ball_dyn_lay.setContentsMargins(0, 0, 0, 0)
+        self.ball_dyn_lay.setSpacing(5)
+        self._refresh_ball_ui()
+        page = self._wrap(Label("挂载功能", 12, level=2), self.ball_toggle,
+                          Label("挂载列表（最多 5 个）", 12, level=2), self.ball_dyn, None)
+        return self._scroll_wrap(page)
+
+    def _ball_mounted_now(self) -> list[str]:
+        raw = self.cb.get("get_ball_mounted", lambda: [])() or []
+        out = []
+        for f in raw:
+            if f in FUNC_NAMES and f not in out:
+                out.append(f)
+        return out[:5]
+
+    def _set_ball_mounted(self, lst: list[str]):
+        self.cb.get("ball_mounted", lambda x: None)(list(lst)[:5])
+        self._refresh_ball_ui()
+        self._refresh_mount_toggles()   # BALL_AVAILABLE_SYNC: 联动「功能挂载」开关
+
+    def _add_ball(self, fid: str):
+        cur = self._ball_mounted_now()
+        if len(cur) >= 5 or fid in cur or fid not in FUNC_NAMES:
+            return
+        self._set_ball_mounted(cur + [fid])
+
+    def _remove_ball(self, fid: str):
+        self._set_ball_mounted([f for f in self._ball_mounted_now() if f != fid])
+
+    def _move_ball(self, i: int, d: int) -> bool:
+        cur = self._ball_mounted_now()
+        j = i + d
+        if i < 0 or i >= len(cur) or j < 0 or j >= len(cur):
+            return False
+        cur[i], cur[j] = cur[j], cur[i]
+        self._set_ball_mounted(cur)
+        return True
+
+    def _refresh_ball_ui(self):
+        lay = getattr(self, "ball_dyn_lay", None)
+        if lay is None:
+            return
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        mounted = self._ball_mounted_now()
+        if not mounted:
+            lay.addWidget(Label("尚未挂载功能（收起态仍显示原「时钟 / 小形象」视图）", 11.5, level=3, wrap=True))
+        for i, fid in enumerate(mounted):
+            row = QtWidgets.QWidget()
+            rl = hbox(Label(f"{i + 1}. {FUNC_NAMES.get(fid, fid)}", 12, level=1), None, spacing=4)
+            if i > 0:
+                up = IconButton(G.UP, 28, 11, "上移")
+                up.thick = True
+                up.GROW = 0.0
+                up.clicked.connect(lambda i=i: self._move_ball(i, -1))
+                rl.addWidget(up)
+            if i < len(mounted) - 1:
+                dn = IconButton(G.DOWN, 28, 11, "下移")
+                dn.thick = True
+                dn.GROW = 0.0
+                dn.clicked.connect(lambda i=i: self._move_ball(i, 1))
+                rl.addWidget(dn)
+            rm = IconButton(G.CLOSE, 28, 11, "移除")
+            rm.thick = True
+            rm.GROW = 0.0
+            rm.clicked.connect(lambda fid=fid: self._remove_ball(fid))
+            rl.addWidget(rm)
+            row.setLayout(rl)
+            lay.addWidget(row)
+        avail = [f for f in FUNC_ORDER if f not in mounted]
+        if len(mounted) >= 5:
+            lay.addWidget(Label("已达到最多 5 个挂载功能", 11.5, level=3))
+        elif avail:
+            lay.addWidget(Label("添加功能", 11.5, level=3))
+            for fid in avail:
+                row = QtWidgets.QWidget()
+                btn = PillButton(f"+ {FUNC_NAMES.get(fid, fid)}", height=28)
+                btn.thick = True
+                btn.GROW = 0.0
+                btn.clicked.connect(lambda fid=fid: self._add_ball(fid))
+                row.setLayout(hbox(btn, None, spacing=0))
+                lay.addWidget(row)
+
+    def _open_ball_settings(self):
+        self._refresh_ball_ui()
+        self._sub = "ball"
+        self._current = "behavior"
+        self.title.setText("灵动球")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._ball_idx, 1)
 
     def _page_music(self):
         self.playlist_btn = PillButton("选择文件夹", height=28)
@@ -1185,9 +2002,23 @@ class SettingsPanel(QtWidgets.QWidget):
         self.t_remember.changed.connect(self._on_remember_pos)
         self.t_dev = Toggle("开发者模式", bool(self.cb.get("get_dev_enabled", lambda: False)()), width=152)
         self.t_dev.changed.connect(self._on_dev_toggle)
-        return self._wrap(Label("维护", 12, level=2),
+        # UPDATE_IN_SYSTEM: 软件更新入口放到「系统」页
+        self.update_entry = CategoryRow("__update__", "软件更新", "update", "检查更新 · 下载最新版")
+        self.update_entry.clicked.connect(lambda _cid: self._open_update_settings())
+        return self._wrap(self.update_entry,
+                          Label("维护", 12, level=2),
                           hbox(b_edit, b_reload, b_data, None, spacing=6),
                           Label("高级", 12, level=2), self.t_remember, self.t_dev, None)
+
+    def _open_update_settings(self):
+        """UPDATE_IN_SYSTEM: 系统 → 软件更新 子页。"""
+        self._sub = "update"
+        self._current = "system"
+        self.title.setText("软件更新")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._update_idx, 1)
+        if not getattr(self, "_update_checked", False):
+            QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
 
     # ---------- 开发者模式 ----------
     def _apply_dev_visibility(self):
@@ -1503,6 +2334,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.title.setText(titles[cid])
         self.back_btn.setVisible(True)
         self._slide_to(idx, 1)
+        if cid == "mount":
+            self._refresh_mount_toggles()
         if cid == "update" and not getattr(self, "_update_checked", False):
             QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
 
@@ -1546,6 +2379,31 @@ class SettingsPanel(QtWidgets.QWidget):
             self.back_btn.setVisible(True)
             ids = [c[0] for c in CATEGORIES]
             self._slide_to(ids.index("appearance") + 1, -1)
+            return
+        if self._sub == "update":
+            self._sub = None
+            self._current = "system"
+            self.title.setText("系统")
+            self.back_btn.setVisible(True)
+            ids = [c[0] for c in CATEGORIES]
+            self._slide_to(ids.index("system") + 1, -1)
+            return
+        if self._sub == "ball":
+            self._sub = None
+            self._current = "behavior"
+            self.title.setText("行为")
+            self.back_btn.setVisible(True)
+            ids = [c[0] for c in CATEGORIES]
+            self._slide_to(ids.index("behavior") + 1, -1)
+            return
+        if isinstance(self._sub, str) and self._sub.startswith("func:"):
+            self._sub = None
+            self._current = "mount"
+            self.title.setText("功能挂载")
+            self.back_btn.setVisible(True)
+            ids = [c[0] for c in CATEGORIES]
+            self._refresh_mount_toggles()
+            self._slide_to(ids.index("mount") + 1, -1)
             return
         if self._current is None:
             return

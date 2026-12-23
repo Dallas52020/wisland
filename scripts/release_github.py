@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Dallas52020/wisland"
 EXCLUDE_DIRS = {"__pycache__", "data", ".venv", ".git"}
-EXCLUDE_FILES = {"wisland.lock", "wisland.log"}
+EXCLUDE_FILES = {"wisland.lock", "wisland.log", "config.json", "config.backup.json"}
 
 
 def run(cmd: list[str]) -> None:

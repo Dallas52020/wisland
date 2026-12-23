@@ -85,6 +85,22 @@ def parse_open_meteo(j: dict) -> dict:
     return out
 NO_KEY_MSG = "未设置 OpenWeather API Key（config.json → weather.api_key）"
 
+_BEAUFORT_BOUNDS = (0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7)
+
+
+def beaufort(ms):
+    """WEATHER_WIND_BALL: 风速（m/s）→ 蒲福风力等级 0~12；无数据返回 None。"""
+    try:
+        v = float(ms)
+    except (TypeError, ValueError):
+        return None
+    if v < 0:
+        v = 0.0
+    for i, lim in enumerate(_BEAUFORT_BOUNDS):
+        if v < lim:
+            return i
+    return 12
+
 FLUENT_FONT = "Segoe Fluent Icons"
 SYMBOL_FONT = "Segoe UI Symbol"
 G_SUN = "\uE706"     # Brightness

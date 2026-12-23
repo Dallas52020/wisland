@@ -10,6 +10,7 @@ import time
 
 from PySide6 import QtCore, QtGui
 
+from ..core.config import cfg
 from .anim import clamp, ease_out
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
@@ -21,6 +22,454 @@ H_ACT = 40
 H_SUB = 60          # 实时字幕：上日语、下中文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
+# BALL_MOUNT: 可挂载功能（首版：时钟 / 天气 / 日期 / 音乐）
+FUNC_ORDER = ["clock", "weather", "date", "music"]
+FUNC_NAMES = {"clock": "时钟", "weather": "天气", "date": "日期", "music": "音乐"}
+FUNC_PAGES = {"clock": None, "weather": "weather", "date": None, "music": "music"}
+WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+
+def clock_ampm() -> bool:
+    return bool(cfg.get("island.clock_ampm", False))
+
+
+def clock_hms(lt=None, secs: bool = True, ampm: bool | None = None) -> str:
+    """CLOCK_AMPM: 时钟文本；ampm=True 时输出 12 小时制 + AM/PM。"""
+    lt = lt or time.localtime()
+    if ampm is None:
+        ampm = clock_ampm()
+    if not ampm:
+        return time.strftime("%H:%M:%S" if secs else "%H:%M", lt)
+    h = lt.tm_hour % 12 or 12
+    txt = f"{h}:{lt.tm_min:02d}" + (f":{lt.tm_sec:02d}" if secs else "")
+    return txt + (" AM" if lt.tm_hour < 12 else " PM")
+
+
+# CLOCK_BALL_STYLES: 时钟灵动球可选样式（id, 名称）——设置页用圆角正方形预览
+CLOCK_BALL_STYLES = [
+    ("digits", "纯数字"),
+    ("digits_sec", "数字+秒"),
+    ("ring", "秒环"),
+    ("bar", "秒条"),
+    ("mix", "混合"),
+    ("pointer", "纯指针"),
+    ("pointer_sec", "秒针"),
+    ("pointer_tick", "刻度指针"),
+]
+CLOCK_BALL_IDS = [s for s, _ in CLOCK_BALL_STYLES]
+
+# WEATHER_MOUNT: 天气挂载可选显示项（id, 名称）——天气状况与城市名称固定显示，其余在设置中选择
+WEATHER_ITEMS = [
+    ("aqi", "空气质量"),
+    ("humidity", "湿度"),
+    ("rain", "雨"),
+    ("temp", "气温"),
+    ("uv", "紫外线指数"),
+    ("wind", "风"),
+]
+WEATHER_ITEM_IDS = [k for k, _ in WEATHER_ITEMS]
+WEATHER_DEFAULT_ITEMS = ["temp"]
+WEATHER_TEMP_RANGE = (-10.0, 42.0)   # WEATHER_TEMP_BALL: 气温圆弧标尺范围（°C，冷端→热端）
+
+
+def _ball_opaque_color() -> QtGui.QColor:
+    """灵动球纯色底（与 CompactView._ball_flat_color 同一算法），用作圆弧上圆点的描边底色。"""
+    def opaque(c):
+        if c.alpha() >= 255:
+            return QtGui.QColor(c.red(), c.green(), c.blue())
+        u = 0 if theme.dark else 255
+        a = c.alphaF()
+        return QtGui.QColor(round(c.red() * a + u * (1 - a)),
+                            round(c.green() * a + u * (1 - a)),
+                            round(c.blue() * a + u * (1 - a)))
+
+    col = opaque(theme.tint())
+    g2 = theme.pal.get("tint2")
+    if g2:
+        c2 = opaque(QtGui.QColor(*g2))
+        col = QtGui.QColor(round((col.red() + c2.red()) / 2),
+                           round((col.green() + c2.green()) / 2),
+                           round((col.blue() + c2.blue()) / 2))
+    return col
+
+
+WEATHER_SUN_COLOR = "#fdd605"
+WEATHER_CLOUD_COLOR = "#dce4ee"
+WEATHER_CLOUD_BACK_COLOR = "#98a7b9"
+WEATHER_RAIN_COLOR = "#53b8ff"
+WEATHER_MOON_COLOR = "#e8edf5"
+
+
+def _draw_weather_sun(p: QtGui.QPainter, cx: float, cy: float, r: float,
+                      ray_in: float, ray_out: float, lw: float = 1.5):
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QtGui.QColor(WEATHER_SUN_COLOR))
+    p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+    pen = QtGui.QPen(QtGui.QColor(WEATHER_SUN_COLOR), lw)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    for k in range(8):
+        a = math.radians(k * 45.0)
+        p.drawLine(QtCore.QPointF(cx + math.cos(a) * ray_in, cy + math.sin(a) * ray_in),
+                   QtCore.QPointF(cx + math.cos(a) * ray_out, cy + math.sin(a) * ray_out))
+    p.restore()
+
+
+def _draw_weather_cloud(p: QtGui.QPainter, x: float, y: float, w: float, color: str):
+    k = w / 13.0
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QtGui.QColor(color))
+    p.drawRoundedRect(QtCore.QRectF(x + 0.7 * k, y + 3.4 * k, 11.6 * k, 4.8 * k), 2.3 * k, 2.3 * k)
+    p.drawEllipse(QtCore.QPointF(x + 3.8 * k, y + 5.2 * k), 3.0 * k, 2.6 * k)
+    p.drawEllipse(QtCore.QPointF(x + 7.0 * k, y + 3.6 * k), 3.5 * k, 3.3 * k)
+    p.drawEllipse(QtCore.QPointF(x + 10.4 * k, y + 5.0 * k), 2.4 * k, 2.5 * k)
+    p.restore()
+
+
+def _draw_weather_moon(p: QtGui.QPainter, cx: float, cy: float, r: float):
+    outer = QtGui.QPainterPath()
+    outer.addEllipse(QtCore.QPointF(cx, cy), r, r)
+    cut = QtGui.QPainterPath()
+    cut.addEllipse(QtCore.QPointF(cx + r * 0.45, cy - r * 0.18), r * 0.82, r * 0.82)
+    p.save()
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QtGui.QColor(WEATHER_MOON_COLOR))
+    p.drawPath(outer.subtracted(cut))
+    p.restore()
+
+
+def _draw_weather_snowflake(p: QtGui.QPainter, cx: float, cy: float, r: float):
+    pen = QtGui.QPen(QtGui.QColor("#d9ecff"), 1.05)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.save()
+    p.setPen(pen)
+    for deg in (0.0, 60.0, 120.0):
+        a = math.radians(deg)
+        dx, dy = math.cos(a) * r, math.sin(a) * r
+        p.drawLine(QtCore.QPointF(cx - dx, cy - dy), QtCore.QPointF(cx + dx, cy + dy))
+    p.restore()
+
+
+def paint_weather_icon(p: QtGui.QPainter, rect: QtCore.QRectF, code):
+    """WEATHER_ICON: 天气状况矢量图标（20×20 坐标系，按 OWM 天气代码绘制）。"""
+    code = str(code or "").strip()
+    base = code[:2]
+    night = code.endswith("n")
+    p.save()
+    p.translate(rect.x(), rect.y())
+    p.scale(rect.width() / 20.0, rect.height() / 20.0)
+    if base in ("", "01"):
+        if night:
+            _draw_weather_moon(p, 10, 10, 7.4)
+        else:
+            _draw_weather_sun(p, 10, 10, 5.0, 6.8, 9.4, 1.55)
+    elif base == "02":
+        if night:
+            _draw_weather_moon(p, 6.6, 6.6, 4.4)
+        else:
+            _draw_weather_sun(p, 6.6, 6.6, 3.0, 4.6, 6.3, 1.2)
+        _draw_weather_cloud(p, 5.2, 9.0, 13.0, WEATHER_CLOUD_COLOR)
+    elif base == "04":
+        _draw_weather_cloud(p, 7.0, 3.0, 10.0, WEATHER_CLOUD_BACK_COLOR)
+        _draw_weather_cloud(p, 2.5, 6.0, 13.5, WEATHER_CLOUD_COLOR)
+    elif base in ("09", "10"):
+        _draw_weather_cloud(p, 3.5, 2.8, 13.0, WEATHER_CLOUD_COLOR)
+        pen = QtGui.QPen(QtGui.QColor(WEATHER_RAIN_COLOR), 1.35)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        for x0, y0 in ((6.6, 13.0), (10.0, 13.0), (13.4, 13.0)):
+            p.drawLine(QtCore.QPointF(x0 + 0.4, y0), QtCore.QPointF(x0 - 0.4, y0 + 4.2))
+    elif base == "11":
+        _draw_weather_cloud(p, 3.0, 2.4, 14.0, WEATHER_CLOUD_COLOR)
+        bolt = QtGui.QPainterPath(QtCore.QPointF(10.8, 11.0))
+        for x, y in ((7.6, 15.6), (9.9, 15.6), (8.6, 19.3), (13.4, 14.0), (11.0, 14.0), (12.8, 11.0)):
+            bolt.lineTo(QtCore.QPointF(x, y))
+        bolt.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(WEATHER_SUN_COLOR))
+        p.drawPath(bolt)
+    elif base == "13":
+        _draw_weather_cloud(p, 3.5, 2.4, 13.0, WEATHER_CLOUD_COLOR)
+        for x0, y0, r0 in ((6.0, 15.0, 1.65), (10.0, 16.2, 1.65), (14.0, 15.0, 1.65)):
+            _draw_weather_snowflake(p, x0, y0, r0)
+    elif base == "50":
+        pen = QtGui.QPen(QtGui.QColor(WEATHER_CLOUD_COLOR), 1.7)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        for x0, x1, yy in ((3.5, 15.5, 7.2), (5.5, 17.5, 11.2), (2.8, 14.5, 15.2)):
+            p.drawLine(QtCore.QPointF(x0, yy), QtCore.QPointF(x1, yy))
+    else:
+        _draw_weather_cloud(p, 3.5, 6.2, 13.0, WEATHER_CLOUD_COLOR)
+    p.restore()
+
+
+def paint_weather_temp_ball(p: QtGui.QPainter, rect: QtCore.QRectF, value: str):
+    """WEATHER_TEMP_BALL: 气温灵动球——3/4 渐变圆弧（绿→橙红）+ 当前气温圆点 + 居中温度数字。"""
+    w, h = rect.width(), rect.height()
+    s = max(0.5, w / 34.0)
+    cx, cy = rect.center().x(), rect.center().y()
+    rad = max(6.0, min(w, h) * 0.375)
+    lw = max(2.4, 4.0 * s)
+    # 圆弧：起点左下 225° 顺时针扫 270° 到右下 -45°；锥形渐变沿弧从冷端绿 → 橙 → 热端橙红
+    grad = QtGui.QConicalGradient(cx, cy, -45.0)
+    grad.setColorAt(0.0, QtGui.QColor("#ff5a36"))
+    grad.setColorAt(0.38, QtGui.QColor("#f7a531"))
+    grad.setColorAt(0.75, QtGui.QColor("#34c759"))
+    grad.setColorAt(1.0, QtGui.QColor("#34c759"))
+    pen = QtGui.QPen(QtGui.QBrush(grad), lw)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawArc(QtCore.QRectF(cx - rad, cy - rad, rad * 2.0, rad * 2.0), 225 * 16, -270 * 16)
+    # 当前气温在弧上的小圆点
+    txt = str(value or "").strip()
+    temp = None
+    try:
+        temp = float(txt.replace("°", "").replace("℃", "").strip())
+    except Exception:  # noqa: BLE001
+        temp = None
+    if temp is not None:
+        lo, hi = WEATHER_TEMP_RANGE
+        f = max(0.0, min(1.0, (temp - lo) / (hi - lo)))
+        ang = math.radians(225.0 - 270.0 * f)
+        qx = cx + rad * math.cos(ang)
+        qy = cy - rad * math.sin(ang)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_ball_opaque_color())
+        p.drawEllipse(QtCore.QPointF(qx, qy), 3.3 * s, 3.3 * s)
+        p.setBrush(theme.text(0.96))
+        p.drawEllipse(QtCore.QPointF(qx, qy), 2.0 * s, 2.0 * s)
+    # 居中温度数字（按圆弧内圈宽度自动缩字号）
+    inner = max(12.0, (rad - lw / 2.0) * 2.0 - 3.0 * s)
+    size = max(8, round(11.5 * s))
+    while size > 6:
+        fm = QtGui.QFontMetrics(ui_font(size, W.DemiBold, num=True))
+        if fm.horizontalAdvance(txt) <= inner:
+            break
+        size -= 1
+    p.setFont(ui_font(size, W.DemiBold, num=True))
+    p.setPen(theme.text(0.95))
+    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, txt or "--°")
+
+
+def paint_weather_wind_ball(p: QtGui.QPainter, rect: QtCore.QRectF, deg, level):
+    """WEATHER_WIND_BALL: 风灵动球——向心线刻度 + 尾端圆点蓝色风向箭头 + 中央风力等级。"""
+    w, h = rect.width(), rect.height()
+    s = max(0.5, w / 34.0)
+    cx, cy = rect.center().x(), rect.center().y()
+    ring = 13.8 * s
+    # 刻度（向心线）：每 15° 短刻度；东/南/西主要方位稍长；正北由字母 N 标识
+    for ang_deg in range(0, 360, 15):
+        if ang_deg == 90:
+            continue   # 正北留给字母 N
+        if ang_deg in (0, 180, 270):
+            length, alpha = 3.6, 0.62
+        else:
+            length, alpha = 1.7, 0.50
+        a = math.radians(ang_deg)
+        ux, uy = math.cos(a), -math.sin(a)
+        pen = QtGui.QPen(theme.text(alpha), max(0.8, 1.0 * s))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QtCore.QPointF(cx + ux * (ring - length * s), cy + uy * (ring - length * s)),
+                   QtCore.QPointF(cx + ux * (ring - 0.2 * s), cy + uy * (ring - 0.2 * s)))
+    # 北向字母 N（加大加亮；先画，蓝色箭头盖在其上层）
+    p.setFont(ui_font(max(6, round(7.8 * s)), W.DemiBold))
+    p.setPen(theme.text(0.88))
+    nb = 11.0 * s
+    n_r = ring - 1.8 * s   # 字母 N 相对刻度圆向内收
+    p.drawText(QtCore.QRectF(cx - nb / 2.0, cy - n_r - nb / 2.0, nb, nb),
+               Qt.AlignmentFlag.AlignCenter, "N")
+    # 蓝色风向箭头（方位角：0=北，顺时针；尾端带圆点，压在刻度与字母 N 上层）
+    d = 0.0 if deg is None else float(deg)
+    a = math.radians(d)
+    ux, uy = math.sin(a), -math.cos(a)
+    px_, py_ = -uy, ux
+    blue = QtGui.QColor("#3d9bff")
+    base_r, tip_r = -ring, ring
+    shaft_pen = QtGui.QPen(blue, max(0.8, 1.0 * s))
+    shaft_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(shaft_pen)
+    p.drawLine(QtCore.QPointF(cx + ux * base_r, cy + uy * base_r),
+               QtCore.QPointF(cx + ux * tip_r, cy + uy * tip_r))
+    tip_x, tip_y = cx + ux * tip_r, cy + uy * tip_r
+    head_len = 5.6 * s
+    head_half_angle = math.radians(36.0)
+    head_back = head_len * math.cos(head_half_angle)
+    head_side = head_len * math.sin(head_half_angle)
+    root_x, root_y = tip_x - ux * head_back, tip_y - uy * head_back
+    head_pen = QtGui.QPen(blue, max(1.0, 1.2 * s))
+    head_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(head_pen)
+    p.drawLine(QtCore.QPointF(tip_x, tip_y),
+               QtCore.QPointF(root_x + px_ * head_side, root_y + py_ * head_side))
+    p.drawLine(QtCore.QPointF(tip_x, tip_y),
+               QtCore.QPointF(root_x - px_ * head_side, root_y - py_ * head_side))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(blue)
+    tail_r = 1.9 * s
+    p.drawEllipse(QtCore.QPointF(cx + ux * base_r, cy + uy * base_r), tail_r, tail_r)
+    # 最中央：风力等级（带球底描边，压在指针上仍清晰）
+    label = f"{int(level)}级" if level is not None else "--"
+    f = ui_font(max(6, round(7.2 * s)), W.DemiBold)
+    fm = QtGui.QFontMetricsF(f)
+    tw = fm.horizontalAdvance(label)
+    path = QtGui.QPainterPath()
+    path.addText(QtCore.QPointF(cx - tw / 2.0, cy + (fm.ascent() - fm.descent()) / 2.0), f, label)
+    # 先以球底色描边画一圈膨胀轮廓（压在指针上留出镂空边），再填白色字面
+    halo_c = _ball_opaque_color()
+    halo = QtGui.QPen(halo_c, max(1.6, 2.2 * s))
+    halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(halo)
+    p.setBrush(halo_c)
+    p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(theme.text(0.96))
+    p.drawPath(path)
+
+
+def paint_clock_ball(p: QtGui.QPainter, rect: QtCore.QRectF, style: str, fg=None, fg2=None, lt=None):
+    """CLOCK_BALL_STYLES: 在 rect 内绘制时钟灵动球样式（球前景与设置页预览共用）。"""
+    lt = lt or time.localtime()
+    k = max(0.5, rect.width() / 40.0)
+    c1 = fg if fg is not None else theme.text(0.92)
+    c2 = fg2 if fg2 is not None else theme.text(0.70)
+
+    def dim(c, a):
+        cc = QtGui.QColor(c)
+        cc.setAlphaF(max(0.0, min(1.0, cc.alphaF() * a)))
+        return cc
+
+    def fit(text, base, avail, floor=6):
+        size = max(8, round(base * k))
+        while size > floor:
+            fm = QtGui.QFontMetrics(ui_font(size, W.DemiBold, num=True))
+            if fm.horizontalAdvance(text) <= avail:
+                break
+            size -= 1
+        return size
+
+    def draw(r, flags, val, size, color, num=True):
+        p.setFont(ui_font(size, W.DemiBold, num=num))
+        p.setPen(color)
+        p.drawText(r, flags, val)
+
+    ampm = clock_ampm()
+    h24, mi, se = lt.tm_hour, lt.tm_min, lt.tm_sec
+    h12 = h24 % 12 or 12
+    tag = "AM" if h24 < 12 else "PM"
+    val = f"{h12}:{mi:02d}" if ampm else f"{h24:02d}:{mi:02d}"
+    avail = max(20.0, rect.width() - 6)
+    w, h = rect.width(), rect.height()
+    cx, cy = rect.center().x(), rect.center().y()
+    HC = Qt.AlignmentFlag.AlignHCenter
+    VC = Qt.AlignmentFlag.AlignVCenter
+    BOT = Qt.AlignmentFlag.AlignBottom
+    TOP = Qt.AlignmentFlag.AlignTop
+
+    def dial(rad_ratio=0.27, with_sec=False, with_tick=False):
+        rad = max(4.0, min(w, h) * rad_ratio)
+        pen = QtGui.QPen(c1, max(1.1, 1.4 * k))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QtCore.QPointF(cx, cy), rad, rad)
+        if with_tick:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c1)
+            for i in range(12):
+                ang = math.radians(i * 30.0 - 90.0)
+                rr = rad * (0.82 if i % 3 == 0 else 0.85)
+                dot = max(0.7, (1.25 if i % 3 == 0 else 0.8) * k)
+                p.drawEllipse(QtCore.QPointF(cx + math.cos(ang) * rr, cy + math.sin(ang) * rr), dot, dot)
+        ha = math.radians(((h24 % 12) + mi / 60.0) * 30.0 - 90.0)
+        ma = math.radians((mi + se / 60.0) * 6.0 - 90.0)
+        pen2 = QtGui.QPen(c1, max(1.1, 1.4 * k))
+        pen2.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen2)
+        p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(cx + math.cos(ha) * rad * 0.50,
+                                                          cy + math.sin(ha) * rad * 0.50))
+        p.drawLine(QtCore.QPointF(cx, cy), QtCore.QPointF(cx + math.cos(ma) * rad * 0.78,
+                                                          cy + math.sin(ma) * rad * 0.78))
+        if with_sec:
+            sa = math.radians(se * 6.0 - 90.0)
+            pen3 = QtGui.QPen(c2, max(0.8, 1.0 * k))
+            pen3.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen3)
+            p.drawLine(QtCore.QPointF(cx - math.cos(sa) * rad * 0.15, cy - math.sin(sa) * rad * 0.15),
+                       QtCore.QPointF(cx + math.cos(sa) * rad * 0.88, cy + math.sin(sa) * rad * 0.88))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c1)
+            p.drawEllipse(QtCore.QPointF(cx, cy), max(1.0, 1.3 * k), max(1.0, 1.3 * k))
+
+    if style == "pointer":
+        dial()
+    elif style == "pointer_sec":
+        dial(with_sec=True)
+    elif style == "pointer_tick":
+        dial(with_tick=True)
+    elif style == "ring":
+        rad = max(5.0, min(w, h) * 0.40)
+        lw = max(1.3, 1.6 * k)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        pen = QtGui.QPen(dim(c1, 0.22), lw)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawEllipse(QtCore.QPointF(cx, cy), rad, rad)
+        if se > 0:
+            pen = QtGui.QPen(c1, lw)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(QtCore.QRectF(cx - rad, cy - rad, rad * 2.0, rad * 2.0),
+                      90 * 16, -int(round(360 * 16 * se / 60.0)))
+        inner = max(12.0, (rad - lw) * 2.0 - 2.0 * k)
+        draw(rect, HC | VC, val, fit(val, 9.0, inner), c1)
+    elif style == "bar":
+        p.setPen(Qt.PenStyle.NoPen)
+        bw, bh = w * 0.54, max(1.6, 2.0 * k)
+        by = rect.y() + h * 0.80
+        p.setBrush(dim(c1, 0.22))
+        p.drawRoundedRect(QtCore.QRectF(cx - bw / 2.0, by, bw, bh), bh / 2.0, bh / 2.0)
+        if se > 0:
+            fw = max(bh, bw * se / 60.0)
+            p.setBrush(c1)
+            p.drawRoundedRect(QtCore.QRectF(cx - bw / 2.0, by, fw, bh), bh / 2.0, bh / 2.0)
+        if ampm:
+            draw(QtCore.QRectF(rect.x(), rect.y(), w, h * 0.60), HC | BOT, val, fit(val, 11.0, avail), c1)
+            draw(QtCore.QRectF(rect.x(), rect.y() + h * 0.60, w, h * 0.16), HC | VC, tag,
+                 max(6, round(7.0 * k)), c2, num=False)
+        else:
+            draw(QtCore.QRectF(rect.x(), rect.y(), w, h * 0.76), HC | VC, val, fit(val, 11.0, avail), c1)
+    elif style == "mix":
+        rad = max(3.5, min(w, h) * 0.20)
+        dy = rect.y() + h * 0.32
+        pen = QtGui.QPen(c1, max(1.0, 1.2 * k))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QtCore.QPointF(cx, dy), rad, rad)
+        ha = math.radians(((h24 % 12) + mi / 60.0) * 30.0 - 90.0)
+        ma = math.radians((mi + se / 60.0) * 6.0 - 90.0)
+        p.drawLine(QtCore.QPointF(cx, dy), QtCore.QPointF(cx + math.cos(ha) * rad * 0.50,
+                                                          dy + math.sin(ha) * rad * 0.50))
+        p.drawLine(QtCore.QPointF(cx, dy), QtCore.QPointF(cx + math.cos(ma) * rad * 0.78,
+                                                          dy + math.sin(ma) * rad * 0.78))
+        draw(QtCore.QRectF(rect.x(), rect.y() + h * 0.52, w, h * 0.40), HC | VC, val,
+             fit(val, 8.5, avail), c1)
+    elif style == "digits_sec":
+        draw(QtCore.QRectF(rect.x(), rect.y(), w, h * 0.62), HC | BOT, val, fit(val, 11.5, avail), c1)
+        sub = f"{se:02d} {tag}" if ampm else f"{se:02d}"
+        draw(QtCore.QRectF(rect.x(), rect.y() + h * 0.62, w, h * 0.28), HC | TOP, sub,
+             max(6, round(7.5 * k)), c2, num=not ampm)
+    elif ampm:
+        # CLOCK_AMPM: 纯数字 + 小号 AM/PM（上下两行，球内放得下）
+        draw(QtCore.QRectF(rect.x(), rect.y(), w, h * 0.64), HC | BOT, val, fit(val, 13.0, avail), c1)
+        draw(QtCore.QRectF(rect.x(), rect.y() + h * 0.64, w, h * 0.30), HC | TOP, tag,
+             max(6, round(7.5 * k)), c2, num=False)
+    else:
+        draw(rect, HC | VC, val, fit(val, 12.0, avail), c1)
 
 
 class PetFace:
@@ -283,6 +732,20 @@ class CompactView:
         self.activity: dict | None = None
         self.badges: dict[str, int] = {}
         self.weather: tuple | None = None   # (glyph, "18°", font_family)
+        self.weather_desc = ""              # 天气描述（详情/提示用；挂载图标由 weather_icon 绘制）
+        self.weather_icon = ""              # 天气状况图标代码（OWM，如 01d / 10d）
+        self.weather_city = str(cfg.get("weather.city") or "")  # 城市名称（天气挂载固定显示在天气状况右侧）
+        self.wind_deg = None                # WEATHER_WIND_BALL: 风向（°，0=北顺时针）
+        self.wind_level = None              # WEATHER_WIND_BALL: 风力等级（0~12）
+        # BALL_MOUNT: 挂载功能 / 灵动球状态
+        self.mount_enabled = False
+        self.mounted: list[str] = []
+        self.mount_index = 0
+        self.mount_loop = False         # BALL_LOOP: 默认到头停住
+        self._mount_t = -10.0
+        self._mount_dir = 1
+        self.ball_hover: str | None = None
+        self._shift = None                      # BALL_SHIFT: 切换挂载功能的换位动画状态
         self.ticker: list[tuple[str, float, float]] = []  # (name, price, pct)
         self._mode = "idle"
         self._mode_t = 0.0
@@ -384,6 +847,399 @@ class CompactView:
     def playing(self) -> bool:
         return bool(self.media.get("has_session") and self.media.get("playing") and self.media.get("title"))
 
+    # ---------- BALL_MOUNT: 挂载功能 / 灵动球 ----------
+    def set_mounted(self, enabled: bool, mounted, current_key: str | None = None, loop: bool = False):
+        funcs, seen = [], set()
+        for f in (mounted or []):
+            if f in FUNC_NAMES and f not in seen:
+                funcs.append(f)
+                seen.add(f)
+        funcs = funcs[:5]
+        self.mount_enabled = bool(enabled)
+        self.mounted = funcs
+        self.mount_loop = bool(loop)
+        if current_key in funcs:
+            self.mount_index = funcs.index(current_key)
+        else:
+            self.mount_index = 0
+        self._mount_t = -10.0
+        self.ball_hover = None
+
+    def mount_active(self) -> bool:
+        return self.mount_enabled and bool(self.mounted)
+
+    def current_func_id(self) -> str | None:
+        if not self.mount_active():
+            return None
+        i = max(0, min(int(self.mount_index), len(self.mounted) - 1))
+        return self.mounted[i]
+
+    def prev_func_id(self) -> str | None:
+        # BALL_TWO_SINGLE: 挂载两个功能且环形循环时只在右侧显示一个灵动球（无左球）
+        if not self.mount_active() or len(self.mounted) < 2:
+            return None
+        if len(self.mounted) == 2 and self.mount_loop:
+            return None
+        i = max(0, min(int(self.mount_index), len(self.mounted) - 1))
+        if i > 0:
+            return self.mounted[i - 1]
+        # 到头停住：最左侧（第 1 个）不显示左球
+        return self.mounted[-1] if self.mount_loop else None
+
+    def next_func_id(self) -> str | None:
+        if not self.mount_active() or len(self.mounted) < 2:
+            return None
+        i = max(0, min(int(self.mount_index), len(self.mounted) - 1))
+        if i < len(self.mounted) - 1:
+            return self.mounted[i + 1]
+        # 环形循环：最右侧回绕到第 1 个；到头停住：最右侧不显示右球
+        return self.mounted[0] if self.mount_loop else None
+
+    def switch_mount(self, step: int) -> bool:
+        """切换到上/下一个挂载功能（step=+1 下一个，-1 上一个）。"""
+        if not self.mount_active() or len(self.mounted) < 2:
+            return False
+        n = len(self.mounted)
+        i = max(0, min(int(self.mount_index), n - 1))
+        j = (i + int(step)) % n if self.mount_loop else max(0, min(n - 1, i + int(step)))
+        if j == i:
+            return False
+        old_cur, old_prev, old_next = self.current_func_id(), self.prev_func_id(), self.next_func_id()
+        self.mount_index = j
+        self._mount_dir = 1 if step > 0 else -1
+        self._mount_t = time.monotonic()
+        self._mode_t = self._mount_t
+        self._view_t = self._mount_t
+        # BALL_SHIFT: 记录换位动画所需的前后邻位（首次绘制时再取起始岛体矩形并开始计时）
+        self._shift = {
+            "t0": None, "body0": None, "dir": 1 if step > 0 else -1,
+            "old_cur": old_cur, "old_prev": old_prev, "old_next": old_next,
+            "new_prev": self.prev_func_id(), "new_next": self.next_func_id(),
+        }
+        return True
+
+    def ball_visible(self) -> bool:
+        return self.mount_active() and len(self.mounted) >= 2 and self.mode() in ("mount", "media")
+
+    def ball_diameter(self, step: float = 20.0) -> float:
+        """BALL_MOUNT_SIZE: 灵动球直径与收起态岛体等高（取当前模式的收起高度）。"""
+        try:
+            h = float(self.size_hint()[1])
+        except Exception:  # noqa: BLE001
+            h = float(step) * 2.0
+        return max(20.0, h)
+
+    def ball_rects(self, body: QtCore.QRectF, step: float, edge: str) -> dict:
+        """左右（或上下）灵动球矩形，坐标与 body 相同（窗口本地坐标）。"""
+        if not self.ball_visible():
+            return {}
+        step = max(4.0, float(step))
+        d = self.ball_diameter(step)
+        gap = step * 0.5                     # BALL_MOUNT_GAP: 球与岛体间距半格（默认 10px）
+        out = {}
+        if edge in ("top", "bottom"):
+            cy = body.center().y()
+            if self.prev_func_id():
+                out["left"] = QtCore.QRectF(body.left() - gap - d, cy - d / 2.0, d, d)
+            if self.next_func_id():
+                out["right"] = QtCore.QRectF(body.right() + gap, cy - d / 2.0, d, d)
+        else:
+            cx = body.center().x()
+            if self.prev_func_id():
+                out["left"] = QtCore.QRectF(cx - d / 2.0, body.top() - gap - d, d, d)
+            if self.next_func_id():
+                out["right"] = QtCore.QRectF(cx - d / 2.0, body.bottom() + gap, d, d)
+        return out
+
+    def ball_info(self, func_id: str | None) -> dict:
+        """灵动球显示内容：icon/value 简短次要信息 + tooltip 完整信息。"""
+        now = time.localtime()
+        if func_id == "clock":
+            return {"kind": "clock", "value": time.strftime("%H:%M", now),
+                    "tooltip": f"时钟 · {clock_hms(now, True)}"}
+        if func_id == "weather":
+            if self.weather:
+                glyph, temp = self.weather[0], self.weather[1]
+                fam = self.weather[2] if len(self.weather) > 2 else None
+                tip = "天气 · " + " ".join(x for x in (self.weather_desc, temp) if x)
+                return {"kind": "weather", "glyph": glyph, "family": fam, "value": temp, "tooltip": tip}
+            return {"kind": "weather", "glyph": G.CLOUD, "family": None, "value": "--°", "tooltip": "天气 · 暂无数据"}
+        if func_id == "date":
+            wd = WEEKDAYS[now.tm_wday] if 0 <= now.tm_wday < 7 else ""
+            return {"kind": "date", "value": f"{now.tm_mon}/{now.tm_mday}",
+                    "tooltip": f"{now.tm_year}年{now.tm_mon}月{now.tm_mday}日 {wd}"}
+        if func_id == "music":
+            title = self.media.get("title") or ""
+            artist = self.media.get("artist") or ""
+            if title:
+                state = "播放中" if self.media.get("playing") else "已暂停"
+                val = "播放" if self.media.get("playing") else "暂停"
+                tip = f"音乐 · {title}" + (f" · {artist}" if artist else "") + f"（{state}）"
+            else:
+                val, tip = "空闲", "音乐 · 未在播放"
+            return {"kind": "music", "glyph": G.MUSIC, "value": val, "tooltip": tip}
+        return {"kind": "", "value": "", "tooltip": ""}
+
+    def paint_balls(self, p: QtGui.QPainter, body: QtCore.QRectF, alpha: float, step: float, edge: str,
+                    hover_side: str | None = None, t: float | None = None):
+        if alpha <= 0.02:
+            return
+        rects = self.ball_rects(body, step, edge)
+        if not rects:
+            return
+        for side, rect in rects.items():
+            fid = self.prev_func_id() if side == "left" else self.next_func_id()
+            info = self.ball_info(fid)
+            self._paint_ball(p, rect, info, alpha, side == hover_side, t, edge, side)
+
+    # ---------- BALL_SHIFT: 切换挂载功能的换位动画 ----------
+    BALL_SHIFT_DUR = 0.42
+
+    def shift_active(self) -> bool:
+        return getattr(self, "_shift", None) is not None
+
+    def _shift_progress(self, body: QtCore.QRectF | None = None):
+        """返回 (e, st)；首次调用记录起始岛体矩形并开始计时，动画结束清空并返回 None。"""
+        st = getattr(self, "_shift", None)
+        if st is None:
+            return None
+        now = time.monotonic()
+        if st.get("t0") is None:
+            st["t0"] = now
+            st["body0"] = QtCore.QRectF(body) if body is not None else QtCore.QRectF()
+        e = (now - st["t0"]) / self.BALL_SHIFT_DUR
+        if e >= 1.0:
+            self._shift = None
+            return None
+        return e, st
+
+    def _ball_slot(self, body: QtCore.QRectF, side: str, step: float, edge: str) -> QtCore.QRectF:
+        """BALL_SHIFT: 指定侧的球位矩形（不依赖该侧当前是否有球）。"""
+        step = max(4.0, float(step))
+        d = self.ball_diameter(step)
+        gap = step * 0.5
+        if edge in ("top", "bottom"):
+            cy = body.center().y()
+            if side == "left":
+                return QtCore.QRectF(body.left() - gap - d, cy - d / 2.0, d, d)
+            return QtCore.QRectF(body.right() + gap, cy - d / 2.0, d, d)
+        cx = body.center().x()
+        if side == "left":
+            return QtCore.QRectF(cx - d / 2.0, body.top() - gap - d, d, d)
+        return QtCore.QRectF(cx - d / 2.0, body.bottom() + gap, d, d)
+
+    def shift_dirty_rect(self, body: QtCore.QRectF, step: float, edge: str) -> QtCore.QRectF:
+        st = getattr(self, "_shift", None)
+        if st is None:
+            return QtCore.QRectF()
+        b0 = st.get("body0") or body
+        r = QtCore.QRectF(body).united(b0)
+        for base in (body, b0):
+            r = r.united(self._ball_slot(base, "left", step, edge))
+            r = r.united(self._ball_slot(base, "right", step, edge))
+        return r.adjusted(-10, -10, 10, 10)
+
+    @staticmethod
+    def _lerp_rect(a: QtCore.QRectF, b: QtCore.QRectF, k: float) -> QtCore.QRectF:
+        return QtCore.QRectF(a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k,
+                             a.width() + (b.width() - a.width()) * k, a.height() + (b.height() - a.height()) * k)
+
+    @staticmethod
+    def _ball_virtual_rect(r: QtCore.QRectF) -> QtCore.QRectF:
+        """BALL_SHIFT: 形变体中心的等高等宽圆球矩形——球图标/数值按固定球尺寸淡入淡出，不随形变放大。"""
+        h = r.height()
+        return QtCore.QRectF(r.center().x() - h / 2.0, r.y(), h, h)
+
+    @staticmethod
+    def _clip_to_shape(p: QtGui.QPainter, r: QtCore.QRectF):
+        shape = QtGui.QPainterPath()
+        rad = max(0.0, min(r.width(), r.height()) / 2.0)
+        shape.addRoundedRect(r, rad, rad)
+        p.setClipPath(shape, Qt.ClipOperation.IntersectClip)
+
+    def paint_shift(self, p: QtGui.QPainter, body: QtCore.QRectF, alpha: float, t: float | None,
+                    edge: str, step: float, res=None):
+        """BALL_SHIFT_UNION: 换位动画（并集轮廓版）。向左滑（dir=+1）：
+        ① 右侧球滑到中间、长成灵动岛；② 中间灵动岛滑到左侧、缩成灵动球；③ 右侧再淡入一个新球（若有）；
+        向右滑（dir=-1）左右镜像。两个形变体先做路径并集，只描一次外轮廓与镜边——
+        运动途中不会出现两套描边叠加（层叠感）。"""
+        if res is None:
+            res = self._shift_progress(body)
+        if res is None:
+            return
+        e, st = res
+        k = e * e * (3.0 - 2.0 * e)            # ease-in-out：屏幕上移动/变形
+        body0 = st.get("body0") or QtCore.QRectF(body)
+        if body0.width() < 2:
+            body0 = QtCore.QRectF(body)
+        dir_ = st["dir"]
+        old_fid = st.get("old_cur")
+        if dir_ > 0:
+            in_side, out_side, new_side = "right", "left", "right"
+            in_fid, new_fid = st.get("old_next"), st.get("new_next")
+        else:
+            in_side, out_side, new_side = "left", "right", "left"
+            in_fid, new_fid = st.get("old_prev"), st.get("new_prev")
+        a = alpha
+
+        # ① 新球先在远侧淡入（在并集底层）
+        if new_fid:
+            rn = self._ball_slot(body, new_side, step, edge)
+            an = clamp((k - 0.10) / 0.90, 0.0, 1.0) * a
+            if an > 0.02:
+                self._paint_ball(p, rn, self.ball_info(new_fid), an, False, t, edge, new_side)
+
+        # ② 两个形变体：中间岛体 → 目标球位；侧边球 → 中间岛体
+        r_out = self._lerp_rect(body0, self._ball_slot(body, out_side, step, edge), k)
+        r_in = self._lerp_rect(self._ball_slot(body0, in_side, step, edge), body, k) if in_fid else None
+
+        def _shape(r: QtCore.QRectF) -> QtGui.QPainterPath:
+            sp = QtGui.QPainterPath()
+            rad = max(0.0, min(r.width(), r.height()) / 2.0)
+            sp.addRoundedRect(r, rad, rad)
+            return sp
+
+        union = _shape(r_out)
+        if r_in is not None:
+            union = union.united(_shape(r_in))
+        # 柔和阴影 + 纯色底 + 单次外轮廓 / 镜边（并集边界）
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, a)))
+        sh = union.translated(0, 1.5)
+        for wdt, al in ((14, 5), (8, 9), (4, 14)):
+            p.strokePath(sh, QtGui.QPen(QtGui.QColor(0, 0, 0, al), wdt))
+        p.fillPath(union, self._ball_flat_color(False))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.strokePath(union, QtGui.QPen(theme.outline(), 1.6))
+        ub = union.boundingRect()
+        rg = QtGui.QLinearGradient(0, ub.top(), 0, ub.bottom())
+        rg.setColorAt(0, theme.rim_top())
+        rg.setColorAt(1, theme.rim_bottom())
+        p.strokePath(union, QtGui.QPen(QtGui.QBrush(rg), 1.0))
+        p.restore()
+
+        # ③ 内容：各自裁剪在自身形变形状内，位置/字号固定，只做淡入淡出
+        p.save()
+        self._clip_to_shape(p, r_out)
+        a_ic = a * (1.0 - clamp((k - 0.12) / 0.36, 0.0, 1.0))
+        if a_ic > 0.02:
+            self._paint_func_content(p, r_out, a_ic, old_fid)
+        a_ball = a * clamp((k - 0.52) / 0.40, 0.0, 1.0)
+        if a_ball > 0.02:
+            self._paint_ball_fg(p, self._ball_virtual_rect(r_out), self.ball_info(old_fid), a_ball)
+        p.restore()
+        if r_in is not None:
+            p.save()
+            self._clip_to_shape(p, r_in)
+            a_ball2 = a * (1.0 - clamp((k - 0.12) / 0.36, 0.0, 1.0))
+            if a_ball2 > 0.02:
+                self._paint_ball_fg(p, self._ball_virtual_rect(r_in), self.ball_info(in_fid), a_ball2)
+            a_ic2 = a * clamp((k - 0.52) / 0.40, 0.0, 1.0)
+            if a_ic2 > 0.02:
+                self._paint_func_content(p, r_in, a_ic2, in_fid)
+            p.restore()
+
+    def _ball_flat_color(self, hover: bool = False) -> QtGui.QColor:
+        """BALL_MOUNT_FLAT: 灵动球纯色底：与灵动岛同主题色（tint；渐变主题取 tint 与 tint2 均值），
+        透明 tint 合成到不透明底，不叠玻璃光泽/镜边。"""
+        def opaque(c: QtGui.QColor) -> QtGui.QColor:
+            if c.alpha() >= 255:
+                return QtGui.QColor(c.red(), c.green(), c.blue())
+            u = 0 if theme.dark else 255
+            a = c.alphaF()
+            return QtGui.QColor(round(c.red() * a + u * (1 - a)),
+                                round(c.green() * a + u * (1 - a)),
+                                round(c.blue() * a + u * (1 - a)))
+        col = opaque(theme.tint())
+        g2 = theme.pal.get("tint2")
+        if g2:
+            c2 = opaque(QtGui.QColor(*g2))
+            col = QtGui.QColor(round((col.red() + c2.red()) / 2),
+                               round((col.green() + c2.green()) / 2),
+                               round((col.blue() + c2.blue()) / 2))
+        if hover:
+            target = 255 if theme.dark else 0
+            m = 0.14
+            col = QtGui.QColor(round(col.red() + (target - col.red()) * m),
+                               round(col.green() + (target - col.green()) * m),
+                               round(col.blue() + (target - col.blue()) * m))
+        return col
+
+    def _paint_ball_body(self, p: QtGui.QPainter, rect: QtCore.QRectF, hover: bool, alpha: float):
+        """球体底色 + 投影 + 镜边（不含流光与内容），常态球与动画共用。"""
+        p.save()
+        p.setOpacity(alpha)
+        k = max(0.5, rect.width() / 40.0)      # 内部元素按球径等比缩放（40px 为基准设计）
+        # 底色：主题纯色（与灵动岛同色系），无液态玻璃质感
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(0, 0, 0, 40 if not theme.dark else 70))
+        p.drawEllipse(rect.adjusted(0, 1.5 * k, 0, 2.5 * k))
+        p.setBrush(self._ball_flat_color(hover))
+        p.drawEllipse(rect)
+        # BALL_MOUNT_EDGE: 边缘与灵动岛一致 —— 外侧极淡暗线 + 内侧上→下渐变高光边
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QtGui.QPen(theme.outline(), 1.6))
+        p.drawEllipse(rect)
+        rg = QtGui.QLinearGradient(0, rect.top(), 0, rect.bottom())
+        rg.setColorAt(0, theme.rim_top())
+        rg.setColorAt(1, theme.rim_bottom())
+        p.setPen(QtGui.QPen(QtGui.QBrush(rg), 1.0))
+        p.drawEllipse(rect)
+        p.restore()
+
+    def _paint_ball(self, p: QtGui.QPainter, rect: QtCore.QRectF, info: dict, alpha: float, hover: bool,
+                    t: float | None = None, edge: str = "top", side: str = "left"):
+        self._paint_ball_body(p, rect, hover, alpha)
+        self._paint_ball_fg(p, rect, info, alpha)
+
+    def _paint_ball_fg(self, p: QtGui.QPainter, rect: QtCore.QRectF, info: dict, alpha: float):
+        """BALL_SHIFT: 灵动球前景（图标 + 次要值），不画底色/镜边/流光，供常态球与换位形变共用。"""
+        p.save()
+        p.setOpacity(alpha)
+        k = max(0.5, rect.width() / 40.0)
+        # 图标（上半） + 次要值（下半）
+        kind = info.get("kind")
+        icon_rect = QtCore.QRectF(rect.x(), rect.y() + 5 * k, rect.width(), 17 * k)
+        p.setPen(theme.text(0.92))
+        isz = max(9, round(13 * k))
+        if kind == "weather":
+            # WEATHER_TEMP_BALL / WEATHER_WIND_BALL: 天气灵动球按「天气 → 灵动球内容」绘制气温或风
+            if str(cfg.get("island.weather_ball_item", "temp") or "temp") == "wind":
+                paint_weather_wind_ball(p, rect, self.wind_deg, self.wind_level)
+            else:
+                paint_weather_temp_ball(p, rect, str(info.get("value") or ""))
+            p.restore()
+            return
+        elif kind == "music":
+            p.setFont(icon_font(isz))
+            p.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, info.get("glyph", G.MUSIC))
+        elif kind == "clock":
+            # CLOCK_BALL_STYLES: 灵动球时钟样式（8 种，设置页圆角正方形预览选择）
+            style = str(cfg.get("island.clock_ball_style", "digits") or "digits")
+            if style not in CLOCK_BALL_IDS:
+                style = "digits"
+            paint_clock_ball(p, rect, style)
+            p.restore()
+            return
+        elif kind == "date":
+            # 迷你日历
+            cx, cy = rect.center().x(), rect.y() + 13.0 * k
+            rr = QtCore.QRectF(cx - 6 * k, cy - 5 * k, 12 * k, 11 * k)
+            pen = QtGui.QPen(theme.text(0.92), max(1.0, 1.2 * k))
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rr, 2 * k, 2 * k)
+            p.drawLine(QtCore.QPointF(rr.left(), cy - 1.5 * k), QtCore.QPointF(rr.right(), cy - 1.5 * k))
+            p.drawLine(QtCore.QPointF(cx - 3 * k, cy - 6.5 * k), QtCore.QPointF(cx - 3 * k, cy - 4 * k))
+            p.drawLine(QtCore.QPointF(cx + 3 * k, cy - 6.5 * k), QtCore.QPointF(cx + 3 * k, cy - 4 * k))
+        # 次要值
+        val = str(info.get("value") or "")
+        p.setFont(ui_font(max(8, round(9 * k)), W.DemiBold, num=(kind in ("clock", "weather", "date"))))
+        p.setPen(theme.text(0.78))
+        p.drawText(QtCore.QRectF(rect.x() + 2 * k, rect.y() + 21 * k, rect.width() - 4 * k, 13 * k),
+                   Qt.AlignmentFlag.AlignCenter, val)
+        p.restore()
+
     def mode(self) -> str:
         now = time.monotonic()
         if self.activity and now < self.activity["until"]:
@@ -393,7 +1249,10 @@ class CompactView:
             self.activity = None
         else:
             self.activity = None
-            m = {"music": "media", "pet": "pet"}.get(self.view, "idle")
+            if self.mount_active():
+                m = "media" if self.current_func_id() == "music" else "mount"
+            else:
+                m = {"music": "media", "pet": "pet"}.get(self.view, "idle")
         if m != self._mode:
             self._mode = m
             self._mode_t = now
@@ -401,7 +1260,13 @@ class CompactView:
 
     def busy(self) -> bool:
         """是否需要持续动画帧。"""
-        return self.mode() in ("media", "activity", "pet", "subtitle") or time.monotonic() - self._view_t < 1.4
+        now = time.monotonic()
+        st = getattr(self, "_shift", None)
+        if st is not None and (st.get("t0") is None or now - st["t0"] < self.BALL_SHIFT_DUR + 0.1):
+            return True
+        return (self.mode() in ("media", "activity", "pet", "subtitle")
+                or now - self._view_t < 1.4
+                or now - self._mount_t < 1.4)
 
     # --- 尺寸 ---
     def size_hint(self) -> tuple[float, float]:
@@ -423,6 +1288,19 @@ class CompactView:
             return max(300, self._lyr_w) + 34 + nb * 12, H_MEDIA
         if m == "pet":
             return 150 + nb * 14, H_IDLE
+        if m == "mount":
+            cur = self.current_func_id()
+            base = {"clock": 150, "date": 172}.get(cur, 160)
+            if cur == "weather":
+                # WEATHER_MOUNT: 左→右固定为天气图标 / 城市名称，其后按「显示内容」追加可选仪表
+                shown = set(self._weather_shown_items())
+                fm = QtGui.QFontMetrics(ui_font(13, W.Medium))
+                city = self.weather_city
+                text_w = 27 + ((fm.horizontalAdvance(city) + 8) if city else 0)
+                n_g = int("temp" in shown) + int("wind" in shown)
+                need = 18 + text_w + (7 + n_g * 34 + max(0, n_g - 1) * 4 if n_g else 0)
+                base = max(150, need)
+            return base + nb * 14, H_IDLE
         w = 150 + (64 if self.weather else 0) + nb * 14
         return w, H_IDLE
 
@@ -435,7 +1313,10 @@ class CompactView:
         a = alpha * fade
         self._peak = self._peak * 0.6 + peak * 0.4
         p.save()
-        p.setClipRect(r.adjusted(6, 0, -6, 0), Qt.ClipOperation.IntersectClip)
+        clip = r.adjusted(6, 0, -6, 0)
+        if m == "mount" and self.current_func_id() == "weather":
+            clip = r.adjusted(6, 0, -1, 0)   # 风罗盘贴近右缘，避免被通用裁切遮住
+        p.setClipRect(clip, Qt.ClipOperation.IntersectClip)
         if m != "media":
             self.play_rect = None
         if m == "activity":
@@ -449,6 +1330,13 @@ class CompactView:
                 self._paint_media(p, r, a)
         elif m == "pet":
             self._paint_pet(p, r, a)
+        elif m == "mount":
+            # BALL_MOUNT: 切换挂载功能时横向滑入过渡
+            k = ease_out(clamp((time.monotonic() - self._mount_t) / 0.28, 0.0, 1.0))
+            p.save()
+            p.translate((1.0 - k) * self._mount_dir * 18.0, 0)
+            self._paint_mount(p, r, a)
+            p.restore()
         else:
             self._paint_idle(p, r, a)
         p.restore()
@@ -544,6 +1432,85 @@ class CompactView:
                 p.drawEllipse(QtCore.QPointF(x - 4, cy), 4, 4)
                 x -= 13
         return x
+
+    def _paint_mount(self, p, r, a):
+        """BALL_MOUNT: 挂载功能在收起态岛体上的内容（时钟 / 天气 / 日期；音乐复用 media 视图）。"""
+        self._paint_func_content(p, r, a, self.current_func_id())
+
+    def _paint_func_content(self, p, r, a, cur):
+        """BALL_SHIFT: 指定功能在胶囊上的内容（供收起态与换位形变共用）。"""
+        if cur == "music":
+            # BALL_SHIFT_MUSIC_FONT: 音乐沿用 media 视图排版（封面+13px Medium 标题/歌词），
+            # 换位动画中不会出现放大/加粗的替代文案
+            self._paint_media(p, r, a)
+            return
+        cy = r.center().y()
+        x = r.x() + 18
+        right = self._badges(p, r.right() - 14, cy, a) if any(self.badges.values()) else r.right() - 16
+        if cur == "clock":
+            # CLOCK_MOUNT: 秒显示 / 居中显示可在「设置 → 功能挂载」调整
+            secs = bool(cfg.get("island.clock_seconds", True))
+            centered = bool(cfg.get("island.clock_center", False))
+            p.setFont(ui_font(17, W.DemiBold, num=True))
+            p.setPen(theme.text(a))
+            area = QtCore.QRectF(x, r.y(), max(10, right - x), r.height())
+            align = Qt.AlignmentFlag.AlignVCenter | (
+                Qt.AlignmentFlag.AlignHCenter if centered else Qt.AlignmentFlag.AlignLeft)
+            p.drawText(area, align, clock_hms(None, secs))
+        elif cur == "date":
+            now = time.localtime()
+            wd = WEEKDAYS[now.tm_wday] if 0 <= now.tm_wday < 7 else ""
+            p.setFont(ui_font(15, W.DemiBold))
+            p.setPen(theme.text(a))
+            ds = f"{now.tm_mon}月{now.tm_mday}日"
+            fm = QtGui.QFontMetrics(p.font())
+            p.drawText(QtCore.QRectF(x, r.y(), fm.horizontalAdvance(ds) + 4, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, ds)
+            if wd:
+                xx = x + fm.horizontalAdvance(ds) + 8
+                if xx < right - 10:
+                    p.setFont(ui_font(13, W.Medium))
+                    p.setPen(theme.text2(a))
+                    p.drawText(QtCore.QRectF(xx, r.y(), right - xx, r.height()),
+                               Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, wd)
+        elif cur == "weather":
+            # WEATHER_MOUNT: 左→右固定为天气图标 / 城市名称，其后按「显示内容」绘制可选仪表
+            shown = set(self._weather_shown_items())
+            temp = self.weather[1] if self.weather else "--°"
+            if not any(self.badges.values()):
+                right = r.right() - 3.2   # 胶囊缩短后右侧按仪表视觉边缘收口
+            gh = min(r.height(), 34.0)
+            gy = r.center().y() - gh / 2.0
+            p.setFont(ui_font(13, W.Medium))
+            fm = QtGui.QFontMetrics(p.font())
+            city = self.weather_city
+            p.save()
+            p.setOpacity(p.opacity() * a)
+            paint_weather_icon(p, QtCore.QRectF(x - 4, cy - 10, 20, 20), self.weather_icon)
+            p.restore()
+            gx = x + 27
+            if city:
+                p.setPen(theme.text(0.92 * a))
+                p.drawText(QtCore.QRectF(gx, r.y(), max(10, right - gx), r.height()),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, city)
+                gx += fm.horizontalAdvance(city) + 8
+            gx += 7   # 仪表自身边缘留白较大，右移后与左侧图标视觉留白对齐
+            p.save()
+            p.setOpacity(p.opacity() * a)
+            if "temp" in shown and gx + gh - 4.0 <= right:
+                paint_weather_temp_ball(p, QtCore.QRectF(gx, gy, gh, gh), temp)
+                gx += gh + 4
+            if "wind" in shown and gx + gh - 4.0 <= right:
+                paint_weather_wind_ball(p, QtCore.QRectF(gx, gy, gh, gh), self.wind_deg, self.wind_level)
+                gx += gh + 4
+            p.restore()
+
+    def _weather_shown_items(self) -> list[str]:
+        """WEATHER_MOUNT: 天气挂载当前开启的显示项（按 WEATHER_ITEM_IDS 规范顺序）。"""
+        raw = cfg.get("island.weather_items", None)
+        if not isinstance(raw, list):
+            raw = list(WEATHER_DEFAULT_ITEMS)
+        return [k for k in WEATHER_ITEM_IDS if k in raw]
 
     def _paint_idle(self, p, r, a):
         cy = r.center().y()

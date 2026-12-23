@@ -163,6 +163,19 @@ class LocalPlayer(QtCore.QObject):
             self._start_at(0.0)
         self._emit()
 
+    def play_index(self, i: int):
+        """MUSIC_PAGE: 直接播放列表中的第 i 首。"""
+        if not self.active:
+            return
+        i = int(i)
+        if not (0 <= i < len(self.tracks)):
+            return
+        self.index = i
+        self._paused_pos = 0.0
+        self._emit_cover()
+        self._start_at(0.0)
+        self._emit()
+
     def seek(self, seconds: float):
         if not self.active or self.index < 0:
             return
@@ -304,6 +317,12 @@ class PlaybackController(QtCore.QObject):
         if self.active != "local":
             self._to_local()
         self.local.prev()
+
+    def play_index(self, i: int):
+        """MUSIC_PAGE: 音乐页播放列表点选曲目（接管为本地播放源）。"""
+        if self.active != "local":
+            self._to_local()
+        self.local.play_index(i)
 
     def seek(self, seconds: float):
         if self.active != "local":

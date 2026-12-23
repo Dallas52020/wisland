@@ -22,7 +22,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg
 from .anim import Spring, clamp, lerp, smooth
-from .compact import CompactView
+from .compact import CompactView, FUNC_PAGES
 from .glass import Backdrop, exclude_from_capture
 from .nav import NavBar
 from .shape import body_path, body_points, deform, drip_path, edge_corners, neck_path, poly_path
@@ -302,6 +302,15 @@ class Island(QtWidgets.QWidget):
         self._outside_prev = False
         self._drop_auto = False          # STATION_DROP: 本次展开是否由外部文件拖入触发
         self._drop_gp = None             # STATION_DROP_ZONE: 最近一次文件拖放事件的全局坐标
+        self._ball_press = None          # BALL_MOUNT: 灵动球按下状态（left / right）
+        self._ball_press_gp = QtCore.QPoint()
+        self._swipe_origin = None        # BALL_SWIPE: 左右拖动切换的按下起点（仅收起态挂载 ≥2 个功能时启用）
+        self._swipe_last = 0.0
+        self._swipe_acc = 0.0
+        self._swipe_on = False
+        self._swipe_fired = False
+        self._ball_hover_side = None
+        self._ball_region = QtCore.QRect()   # BALL_MOUNT_DIRTY: 上一帧灵动球占用的窗口区域（用于擦除旧球像素）
         self._page_fillet_lock = False   # 切页期间锁住上沿液桥圆角
         self._corner_radius = float(cfg.get("island.corner_radius", 30))  # 岛体四角圆角上限（设置窗可调）
         self._fs_hidden = False
@@ -809,6 +818,13 @@ class Island(QtWidgets.QWidget):
             hz = 60.0
         return max(4, min(16, int(round(1000.0 / hz))))
 
+    def _set_interval(self, iv: int):
+        """ANIM_TICK_FIX: 仅在目标间隔变化时才 setInterval——对运行中的 QTimer 反复 setInterval
+        会重启定时器，实际 tick 被拖成成对 16ms（60Hz），高刷屏也上不去。"""
+        iv = max(4, int(iv))
+        if self.timer.interval() != iv:
+            self.timer.setInterval(iv)
+
     def _kick(self):
         if not self.timer.isActive():
             self._last = time.perf_counter()
@@ -821,7 +837,8 @@ class Island(QtWidgets.QWidget):
             if not s.rest:
                 return True
         if not self.expanded and not self._fs_hidden and not self.edge_strip():
-            return True                  # 收起态：常态动画（圆角呼吸 + 边缘流光）持续运行
+            # NO_EDGE_FLOW: 去掉边缘流光后收起态平时是静止的，只在紧凑层确有动画（切换换位/灵动球/活动等）时出帧
+            return self.compact.busy()
         return False
 
     def _tick(self):
@@ -922,16 +939,16 @@ class Island(QtWidgets.QWidget):
         self._update_geometry()
         if not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
-            self.timer.setInterval(self._frame_ms())
+            self._set_interval(self._frame_ms())
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
             # 只有常态动画：表情 / 音乐律动 / 提醒时按屏幕刷新率，空闲（只有圆角呼吸）时 30fps
-            self.timer.setInterval(self._frame_ms() if self.compact.busy() else 33)
+            self._set_interval(self._frame_ms() if self.compact.busy() else 33)
         else:
             iv = self._frame_ms()
             if self.expanded and self.sw.rest and not self.sh.rest:
                 # PAGE_HEIGHT_SMOOTH: 仅高度在变化时把帧率限制在 60fps，降低每帧遮罩/内容重绘压力
                 iv = max(16, iv)
-            self.timer.setInterval(iv)
+            self._set_interval(iv)
 
     # ================================================================ 形状计算
     def _nearest_edge(self, body: QtCore.QRectF) -> tuple[str, float]:
@@ -1143,6 +1160,24 @@ class Island(QtWidgets.QWidget):
         self.body = lbody
         new = path.boundingRect().toAlignedRect()
         dirty = old.united(new).adjusted(-16, -16, 16, 16)
+        # BALL_MOUNT_DIRTY: 灵动球绘制在岛体路径之外；展开/收起/切功能时把当前与上一帧的球区域并入脏矩形，
+        # 否则旧球像素不会被重绘清除，会在屏幕上留下拖影。
+        ball_region = QtCore.QRect()
+        for br in self._ball_rects(for_paint=True).values():
+            ball_region = ball_region.united(br.toAlignedRect())
+        # BALL_SHIFT: 换位动画期间形变体可能越出岛体/球位，把整片换位区域并入脏矩形
+        try:
+            if self.compact.shift_active():
+                ball_region = ball_region.united(
+                    self.compact.shift_dirty_rect(self.body, self._grid_step_px(), self.edge).toAlignedRect())
+        except Exception:  # noqa: BLE001
+            pass
+        prev_ball = self._ball_region
+        if not ball_region.isNull():
+            dirty = dirty.united(ball_region.adjusted(-14, -14, 14, 14))
+        if not prev_ball.isNull():
+            dirty = dirty.united(prev_ball.adjusted(-14, -14, 14, 14))
+        self._ball_region = ball_region
 
         # ---- 内容区 ----
         if self.content.isVisible() and self.expanded:   # 收起淡出时保持原尺寸，不再挤压内容
@@ -1254,6 +1289,16 @@ class Island(QtWidgets.QWidget):
             p.fillPath(path, theme.accent)
             self._bd_prev = None
             return
+        # BALL_SHIFT_UNION: 换位动画期间由 compact 统一绘制并集轮廓（岛体玻璃/描边本帧不画，
+        # 避免岛体静态描边与形变体描边在运动途中叠加出“层叠感”）
+        if (self.compact_a.x > 0.01 and not self.expanded and self.mode == "anchored"
+                and not self.edge_strip() and self.compact.shift_active()):
+            res = self.compact._shift_progress(self.body)
+            if res is not None:
+                self.compact.paint_shift(p, self.body, self.compact_a.x, time.perf_counter() - self._t0,
+                                         self.edge, self._grid_step_px(), res)
+                p.end()
+                return
         # 1) 柔和阴影（几层半透明描边，廉价近似）
         sp = path.translated(0, 1.5)
         for wdt, a in ((14, 5), (8, 9), (4, 14)):
@@ -1302,18 +1347,8 @@ class Island(QtWidgets.QWidget):
         p.fillPath(path, g)
 
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
-        # 5) 常态动画：沿边缘缓慢游走的流光
+        # NO_EDGE_FLOW: 已去掉沿边缘游走的流光描边（效果不好）
         t = time.perf_counter() - self._t0
-        if not self.expanded:
-            ph = (math.sin(t * 0.55) * 0.5 + 0.5)
-            far_y = bb.bottom() if self.edge != "bottom" else bb.top()
-            pt = QtCore.QPointF(bb.left() + bb.width() * ph, far_y)
-            if self.edge in ("left", "right"):
-                pt = QtCore.QPointF(bb.right() if self.edge == "left" else bb.left(), bb.top() + bb.height() * ph)
-            rad = QtGui.QRadialGradient(pt, max(60.0, bb.width() * 0.35))
-            rad.setColorAt(0, QtGui.QColor(255, 255, 255, 80 if not theme.dark else 55))
-            rad.setColorAt(1, QtGui.QColor(255, 255, 255, 0))
-            p.strokePath(path, QtGui.QPen(QtGui.QBrush(rad), 1.0))
         # 6) 收起状态内容
         if self.compact_a.x > 0.01 and (not self.edge_strip() or self.mode == "drag"):
             pk = clamp(self.poke.x, -0.5, 1.2) if (self.mode == "anchored" and not self.expanded) else 0.0
@@ -1329,6 +1364,10 @@ class Island(QtWidgets.QWidget):
             p.setClipPath(path)               # 内容（含表情）不超出灵动岛
             self.compact.paint(p, bb, self.compact_a.x, self.peak_fn() if self.compact.mode() == "media" else 0.0)
             p.restore()
+            # BALL_MOUNT: 两侧灵动球（左=上一个功能、右=下一个功能）
+            if not self.expanded and self.mode == "anchored" and not self.edge_strip():
+                self.compact.paint_balls(p, bb, self.compact_a.x, self._grid_step_px(), self.edge,
+                                         None, t)
         p.end()
 
     def set_grid(self, on: bool, step: int):
@@ -1481,11 +1520,46 @@ class Island(QtWidgets.QWidget):
         ev.accept()
 
     # ================================================================ 鼠标
+    def _ball_rects(self, for_paint: bool = False) -> dict:
+        """BALL_MOUNT: 当前可见的左右灵动球矩形（窗口本地坐标）。"""
+        if self.expanded or self._fs_hidden or self.mode != "anchored" or self.edge_strip():
+            return {}
+        if self.compact_a.x < (0.02 if for_paint else 0.5):
+            return {}
+        try:
+            return self.compact.ball_rects(self.body, self._grid_step_px(), self.edge)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _ball_at(self, gp: QtCore.QPoint):
+        rects = self._ball_rects()
+        if not rects:
+            return None
+        lp = QtCore.QPointF(gp - self._win_origin)
+        for side in ("left", "right"):
+            r = rects.get(side)
+            if r is not None and r.contains(lp):
+                return side
+        return None
+
+    def _activate_ball(self, side: str):
+        """BALL_MOUNT: 点击左右球直接展开灵动岛并跳到该功能对应页面。"""
+        func = self.compact.prev_func_id() if side == "left" else self.compact.next_func_id()
+        if not func:
+            return
+        key = FUNC_PAGES.get(func)
+        if key and key in self.nav.keys():
+            self.toggle(key)
+        else:
+            self.toggle()
+
     def _inside(self, gp: QtCore.QPoint) -> bool:
         lp = QtCore.QPointF(gp - self._win_origin)
         if self.edge_strip() and not self.expanded and self.mode == "anchored":
             return self.path.contains(lp + QtCore.QPointF(0.5, 0.5))
         if self.path.contains(lp):
+            return True
+        if self._ball_at(gp) is not None:
             return True
         return self.body.adjusted(-4, -4, 4, 4).contains(lp)
 
@@ -1518,7 +1592,14 @@ class Island(QtWidgets.QWidget):
                 self._out_since = None
                 self.collapse()
         self._outside_prev = pressing
-        inside = self._inside(QtGui.QCursor.pos())
+        gp_now = QtGui.QCursor.pos()
+        inside = self._inside(gp_now)
+        # BALL_MOUNT_NO_HOVER: 鼠标移到灵动球上不显示提示弹窗、不高亮（保持静态外观）
+        if self._ball_hover_side is not None or getattr(self.compact, "ball_hover", None) is not None:
+            self._ball_hover_side = None
+            self.compact.ball_hover = None
+            QtWidgets.QToolTip.hideText()
+            self._kick()
         now = time.monotonic()
         if not self.expanded and not self.edge_strip():
             # 收起态保持静止：鼠标靠近不再引起挤压形变
@@ -1552,20 +1633,96 @@ class Island(QtWidgets.QWidget):
                     self._out_since = None
                     self.collapse()
 
+    def _swipe_ok(self) -> bool:
+        """BALL_SWIPE: 收起态挂载 ≥2 个功能时，左右拖动切换当前功能。"""
+        return (not self.expanded and self.mode == "anchored" and not self.edge_strip()
+                and not self.passthrough() and self.compact.mount_active()
+                and len(self.compact.mounted) >= 2)
+
+    def _begin_swipe_track(self, pos: QtCore.QPointF):
+        self._swipe_origin = QtCore.QPointF(pos) if self._swipe_ok() else None
+        self._swipe_last = float(pos.x())
+        self._swipe_acc = 0.0
+        self._swipe_on = False
+        self._swipe_fired = False
+
+    def _swipe_step(self, dx: float):
+        """BALL_SWIPE_ONCE: 一次拖动只切换一次——累计水平位移达到 2 格时触发，本次拖动内不再重复触发
+        （左拖 -> 下一个，右拖 -> 上一个）；松手后下一次按下才重新计数。"""
+        if self._swipe_fired:
+            return
+        th = max(16.0, self._grid_step_px() * 2.0)
+        self._swipe_acc += dx
+        if self._swipe_acc <= -th:
+            self._swipe_fired = True
+            self.wheel_compact.emit(-1)      # app.on_wheel: -1 -> switch_mount(+1) 下一个
+        elif self._swipe_acc >= th:
+            self._swipe_fired = True
+            self.wheel_compact.emit(1)       # 上一个
+
     def mousePressEvent(self, e):
+        ball = self._ball_at(e.globalPosition().toPoint())
+        if ball is not None and e.button() == Qt.MouseButton.LeftButton:
+            self._ball_press = ball
+            self._ball_press_gp = e.globalPosition().toPoint()
+            self._begin_swipe_track(e.position())
+            e.accept()
+            return
         if not self._inside(e.globalPosition().toPoint()):
             e.ignore()
             return
         if e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position()
             self.lp_timer.start()   # 长按展开：按住 260ms 触发
+            self._begin_swipe_track(e.position())
         elif e.button() == Qt.MouseButton.RightButton:
             self.menu_requested.emit(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._swipe_origin is not None and not self._swipe_on and not self._swipe_ok():
+            self._swipe_origin = None      # 期间已展开/挂载变化：退出滑动跟踪
+        if self._swipe_origin is not None:
+            dx = pos.x() - self._swipe_origin.x()
+            dy = pos.y() - self._swipe_origin.y()
+            if not self._swipe_on:
+                if abs(dx) >= 8.0 and abs(dx) > abs(dy) * 1.2:
+                    # 判定为左右拖动：取消长按 / 点击 / 球点击，进入连续切换
+                    self._swipe_on = True
+                    self.lp_timer.stop()
+                    self._press = None
+                    self._ball_press = None
+                    self._swipe_last = pos.x()
+                    self._swipe_acc = 0.0
+                    self._swipe_step(dx)
+                    e.accept()
+                    return
+                if self._ball_press is not None:
+                    if abs(dx) + abs(dy) > 4:
+                        self._ball_press = None
+                    return
+                if self._press is not None:
+                    drag_px = 12 if self.lp_timer.isActive() else 4
+                    if abs(dx) + abs(dy) > drag_px:
+                        if self._swipe_ok() and abs(dx) > abs(dy):
+                            return          # 横向意图：等 8px 滑动判定，不启动拖动
+                        self.lp_timer.stop()
+                        self._press = None
+                        self._swipe_origin = None
+                        self.begin_drag(QtGui.QCursor.pos())
+                    return
+                return
+            self._swipe_step(pos.x() - self._swipe_last)
+            self._swipe_last = pos.x()
+            e.accept()
+            return
+        if self._ball_press is not None:
+            if (e.globalPosition().toPoint() - self._ball_press_gp).manhattanLength() > 4:
+                self._ball_press = None
+            return
         # 按住并移动即开始拖动（不需要长按）；固定时不允许拖动
         drag_px = 12 if self.lp_timer.isActive() else 4   # 长按计时中容忍轻微手抖
-        if self._press is not None and (e.position() - self._press).manhattanLength() > drag_px:
+        if self._press is not None and (pos - self._press).manhattanLength() > drag_px:
             self.lp_timer.stop()
             self._press = None
             self.begin_drag(QtGui.QCursor.pos())
@@ -1576,6 +1733,23 @@ class Island(QtWidgets.QWidget):
                 and r.adjusted(-6, -8, 6, 8).contains(local))
 
     def mouseReleaseEvent(self, e):
+        if self._swipe_on:
+            # BALL_SWIPE: 左右拖动结束后不触发点击/长按展开
+            self._swipe_on = False
+            self._swipe_origin = None
+            self.lp_timer.stop()
+            self._press = None
+            self._ball_press = None
+            self._swipe_fired = False
+            e.accept()
+            return
+        self._swipe_origin = None
+        if self._ball_press is not None:
+            side = self._ball_press
+            self._ball_press = None
+            if e.button() == Qt.MouseButton.LeftButton and self._ball_at(e.globalPosition().toPoint()) == side:
+                self._activate_ball(side)
+            return
         self.lp_timer.stop()
         if self._press is not None and self._on_play_button(e.position()) and self._on_play_button(self._press):
             self._press = None
@@ -1593,6 +1767,8 @@ class Island(QtWidgets.QWidget):
             self.locks.add("pin")
 
     def mouseDoubleClickEvent(self, e):
+        if self._ball_at(e.globalPosition().toPoint()) is not None:
+            return
         if e.button() == Qt.MouseButton.LeftButton and self._on_play_button(e.position()):
             self.play_pause_requested.emit()       # 快速连点播放键：当作第二次点击，不切换长关
             return
@@ -1697,8 +1873,21 @@ class Island(QtWidgets.QWidget):
         self.pin_changed.emit(bool(on))
 
     def wheelEvent(self, e):
-        if not self.expanded:
-            self.wheel_compact.emit(1 if e.angleDelta().y() > 0 else -1)
+        if self.expanded:
+            return
+        dx, dy = e.angleDelta().x(), e.angleDelta().y()
+        if not dx and not dy:
+            dx, dy = e.pixelDelta().x(), e.pixelDelta().y()
+        if not dx and not dy:
+            return
+        if self.compact.mount_active():
+            # BALL_MOUNT: 横向滑动（右滑 -> 下一个）或滚轮切换挂载功能
+            if abs(dx) > abs(dy):
+                self.wheel_compact.emit(-1 if dx > 0 else 1)
+            else:
+                self.wheel_compact.emit(1 if dy > 0 else -1)
+        else:
+            self.wheel_compact.emit(1 if (dy or dx) > 0 else -1)
 
     # ================================================================ 焦点（输入框需要键盘）
     def request_focus(self):

@@ -33,7 +33,18 @@ DEFAULTS: dict = {
         "default_tab": "home",
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
         "pinned": False,            # 旧版"保持展开"（兼容）
-        "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换）
+        "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换；挂载功能关闭时生效）
+        "ball_enabled": True,       # BALL_MOUNT: 灵动球/挂载功能开关（开启后收起态岛体显示当前挂载功能）
+        "ball_mounted": ["clock", "weather", "date", "music"],  # BALL_MOUNT: 已挂载功能顺序（最多 5 个）
+        "ball_available": ["clock", "weather", "date", "music"],  # BALL_AVAILABLE: 允许挂载为灵动球的功能（设置 → 功能挂载）
+        "ball_current": "clock",    # BALL_MOUNT: 当前岛体显示的功能
+        "ball_loop": False,         # BALL_LOOP: 默认到头停住；True = 环形循环（第 5 个再往右回到第 1 个）
+        "clock_seconds": True,      # CLOCK_MOUNT: 灵动岛时钟显示秒
+        "clock_center": False,      # CLOCK_MOUNT: 灵动岛时钟居中显示
+        "clock_ball_style": "digits",  # CLOCK_MOUNT: 灵动球时钟样式 digits/digits_sec/ring/bar/mix/pointer/pointer_sec/pointer_tick
+        "clock_ampm": False,        # CLOCK_AMPM: 时钟显示 AM / PM（12 小时制）
+        "weather_items": ["temp"],  # WEATHER_MOUNT: 天气挂载可选显示项 aqi/humidity/rain/temp/uv/wind
+        "weather_ball_item": "temp",  # WEATHER_WIND_BALL: 天气灵动球内容 temp=气温 / wind=风
         "edge_strip": False,        # 收起时仅显示沿吸附边的 4 像素细条
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
@@ -49,6 +60,13 @@ DEFAULTS: dict = {
     "settings": {
         "remember_pos": False,      # 记忆上次位置：关闭时每次贴屏幕右下角弹出
         "win_pos": None,            # 设置浮窗记住的位置 [x, y]；None = 未记录
+    },
+    "home": {
+        "show_media": True,           # HOME_CUSTOM: 主页是否显示播放卡片
+        "show_actions": True,         # HOME_CUSTOM: 主页是否显示快捷操作（4 个按钮）
+        "show_pet": True,             # HOME_CUSTOM: 主页是否显示小形象
+        "show_launcher": True,        # HOME_CUSTOM: 主页是否显示启动器（快捷方式）
+        "show_ask": True,             # HOME_CUSTOM: 主页是否显示「问问小鲸」
     },
     "ui": {
         "card_glass_enabled": True,   # 卡片「液态玻璃效果」开关；关闭后退化为普通简洁卡片
