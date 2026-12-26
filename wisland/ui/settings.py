@@ -17,7 +17,6 @@ from .theme import G, W, PALETTES, icon_font, theme, ui_font
 from .iosicons import draw_icon
 from .widgets import (IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter,
                       repaint_all, vbox)
-from .trial_controls import TrialButton, TrialSegmented, TrialSlider, TrialSwitch  # TRIAL_PAGE_01
 
 Qt = QtCore.Qt
 
@@ -28,18 +27,78 @@ EXPAND_LABELS = ["长按", "常驻", "长关"]
 STYLE_ORDER = ["snap", "float", "strip"]
 STYLE_LABELS = ["吸附", "悬浮", "极简细边"]
 
-# 一级分类：id / 标题 / 图标 / 副标题
+# T02_PAGE_REGISTRY: 单一页面注册表 —— 一级分类（固定顺序 01-07；dev 条件显示）
 CATEGORIES = [
     ("appearance", "外观", "sun", "主题 · 展开方式"),
     ("home", "主页", "home", "自定义主页显示内容"),
-    ("pages", "功能中心", "apps", "各页面显示开关"),
-    ("mount", "功能挂载", "mount", "可挂载为灵动球的功能"),
-    ("behavior", "行为", "pointer", "穿透 · 置顶 · 居中"),
-    ("music", "音乐", "music", "播放列表文件夹"),
-    ("system", "系统", "gear", "配置 · 目录 · 更新 · 反馈"),
-    ("version", "版本", "info", "版本信息 · 更新记录"),
+    ("pages", "功能中心", "apps", "页面显示 · 排序 · 音乐来源"),
+    ("ball", "灵动球", "mount", "挂载功能 · 时钟与天气显示"),
+    ("behavior", "行为", "pointer", "穿透 · 置顶 · 中转站"),
+    ("system", "系统", "gear", "更新 · 引导 · 预设 · 关于"),
     ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
 ]
+CATEGORY_IDS = [c[0] for c in CATEGORIES]
+DEV_CATEGORY_ID = "dev"
+
+# 子页注册表：(路由 id, 所属一级分类, 页面标题；路由 id 统一为 "父级:子页")
+SUBPAGES = [
+    ("appearance:island", "appearance", "灵动岛"),
+    ("appearance:card", "appearance", "卡片"),
+    ("appearance:page", "appearance", "页面"),
+    ("system:update", "system", "软件更新"),
+    ("system:report", "system", "报告问题"),
+    ("system:about", "system", "关于与更新记录"),
+]
+SUBPAGE_IDS = [s[0] for s in SUBPAGES]
+ALL_PAGE_IDS = CATEGORY_IDS + SUBPAGE_IDS
+
+# 页面构建器（单一注册表：路由 id -> SettingsPanel 构建方法名）
+PAGE_BUILDERS = [
+    ("appearance", "_page_appearance"),
+    ("home", "_page_home"),
+    ("pages", "_page_pages"),
+    ("ball", "_page_ball"),
+    ("behavior", "_page_behavior"),
+    ("system", "_page_system"),
+    ("dev", "_page_dev"),
+    ("appearance:island", "_page_island_settings"),
+    ("appearance:card", "_page_card"),
+    ("appearance:page", "_page_appearance_page"),
+    ("system:update", "_page_update"),
+    ("system:report", "_page_report"),
+    ("system:about", "_page_version"),
+]
+
+# T02_LEGACY_ROUTES: 旧路由统一转换为新落点（(target_route, anchor)）。
+# button/capsule 的旧分类内子页回到外观；test 动态回落到可见开发者页或系统；
+# func:* 落到灵动球对应设置区；music 落到功能中心音乐来源（区别于 func:music 音乐挂载）。
+LEGACY_ROUTE_MAP = {
+    "mount": ("ball", None),
+    "behavior:ball": ("ball", None),
+    "behavior/ball": ("ball", None),
+    "island": ("appearance:island", None),
+    "card": ("appearance:card", None),
+    "page": ("appearance:page", None),
+    "button": ("appearance", None),
+    "appearance:button": ("appearance", None),
+    "appearance:button_container": ("appearance", None),
+    "capsule": ("appearance", None),
+    "appearance:capsule": ("appearance", None),
+    "appearance:capsule_container": ("appearance", None),
+    "music": ("pages", "music_source"),
+    "music_source": ("pages", "music_source"),
+    "version": ("system:about", None),
+    "about": ("system:about", None),
+    "system:version": ("system:about", None),
+    "system:about": ("system:about", None),
+    "update": ("system:update", None),
+    "system:update": ("system:update", None),
+    "report": ("system:report", None),
+    "system:report": ("system:report", None),
+    "appearance:island": ("appearance:island", None),
+    "appearance:card": ("appearance:card", None),
+    "appearance:page": ("appearance:page", None),
+}
 
 
 class _UpdateCheckError(Exception):
@@ -1189,8 +1248,15 @@ class SettingsPanel(QtWidgets.QWidget):
         self._anim = QtCore.QPropertyAnimation(self, b"windowOpacity")
         self._anim.setEasingCurve(QtCore.QEasingCurve.Type.InOutQuad)
         self._after = None
-        self._current = None  # 当前二级页 id，None = 一级分类页
-        self._sub = None      # CARD_SETTINGS_SUBPAGE: 三级子页标记（"card" = 外观 → 卡片）
+        self._current = None  # 当前一级分类 id，None = 未选择
+        self._sub = None      # 当前子页短标记（island/card/page/update/report/about），None = 一级分类页
+        # T02_ROUTE_STATE: 单一注册表导航状态（当前路由、滚动位置、锚点控件）
+        self._route = None
+        self._scroll_positions: dict[str, int] = {}
+        self._anchor_widgets: dict[str, QtWidgets.QWidget] = {}
+        self._page_scrolls: dict[str, QtWidgets.QWidget] = {}
+        self._page_stack_idx: dict[str, int] = {}
+        self._pending_anchor = None
         self._build()
         # THICK_GLASS: 设置页所有交互控件统一厚玻璃形体（不改全局，主页/控制页不受影响）
         for _w in self.findChildren(QtWidgets.QWidget):
@@ -1220,7 +1286,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
         self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
 
-        # ---- 左侧常驻导航栏 ----
+        # ---- 左侧常驻导航栏（来自单一分类注册表 CATEGORIES；开发者行按条件显示）----
         root_lay = vbox(spacing=4, margins=(0, 2, 4, 10))
         self.category_rows: dict[str, CategoryRow] = {}
         for cid, title, icon_name, subtitle in CATEGORIES:
@@ -1235,20 +1301,10 @@ class SettingsPanel(QtWidgets.QWidget):
         self.sidebar.inner.setLayout(root_lay)
         self.root_page = self.sidebar.inner  # 兼容旧引用
 
-        # ---- 二级：各分类页 ----
+        # ---- 右侧页面：按单一注册表 PAGE_BUILDERS 构建（含一级分类与子页）----
         self.detail_pages: dict[str, QtWidgets.QWidget] = {}
-        self.detail_pages["appearance"] = self._page_appearance()
-        self.detail_pages["home"] = self._page_home()
-        self.detail_pages["pages"] = self._page_pages()
-        self.detail_pages["mount"] = self._page_mount()
-        self.detail_pages["behavior"] = self._page_behavior()
-        self.detail_pages["music"] = self._page_music()
-        self.detail_pages["system"] = self._page_system()
-        self.detail_pages["version"] = self._page_version()
-        self.detail_pages["update"] = self._page_update()
-        self.detail_pages["report"] = self._page_report()  # REPORT_ISSUE
-        self.detail_pages["dev"] = self._page_dev()
-        self.detail_pages["test"] = self._page_test()  # TRIAL_PAGE_01
+        for route, builder_name in PAGE_BUILDERS:
+            self.detail_pages[route] = getattr(self, builder_name)()
 
         # 用 QStackedWidget 承载，滑动转场靠窗口位移模拟
         self.stack = QtWidgets.QStackedWidget()
@@ -1260,27 +1316,27 @@ class SettingsPanel(QtWidgets.QWidget):
                                   align=Qt.AlignmentFlag.AlignCenter))
         blank_lay.addStretch(1)
         self.stack.addWidget(self.blank_page)
-        for cid, _, _, _ in CATEGORIES:
-            self.stack.addWidget(self.detail_pages[cid])
-        self._island_settings_idx = self.stack.addWidget(self._page_island_settings())  # ISLAND_SETTINGS_SUBPAGE
-        self._card_idx = self.stack.addWidget(self._page_card())  # CARD_SETTINGS_SUBPAGE
-        self._ap_page_idx = self.stack.addWidget(self._page_appearance_page())  # APPEARANCE_PAGES_SUBPAGE
-        self._button_idx = self.stack.addWidget(self._page_button_container())  # CONTAINER_BUTTON_SUBPAGE
-        self._capsule_idx = self.stack.addWidget(self._page_capsule_container())  # CONTAINER_CAPSULE_SUBPAGE
-        # UPDATE_IN_SYSTEM: 软件更新不再是根分类，作为「系统 → 软件更新」子页加入栈
-        self._update_idx = self.stack.addWidget(self.detail_pages["update"])
-        self._report_idx = self.stack.addWidget(self.detail_pages["report"])  # REPORT_ISSUE
-        # TRIAL_DEV_SUBPAGE: 液态玻璃控件测试样张迁入「开发者」入口，不再作为普通一级分类
-        self._test_idx = self.stack.addWidget(self.detail_pages["test"])
-        # BALL_MOUNT: 行为 → 灵动球 子页
-        self._ball_idx = self.stack.addWidget(self._page_ball())
-        # FUNC_ENTRY: 功能挂载 → 各功能子页（时钟含细化设置）
-        self._func_pages: dict[str, int] = {}
-        self._clock_idx = self.stack.addWidget(self._page_clock())
-        self._func_pages["clock"] = self._clock_idx
-        for _fid in FUNC_ORDER:
-            if _fid != "clock":
-                self._func_pages[_fid] = self.stack.addWidget(self._page_func_subpage(_fid))
+        self._page_stack_idx = {}
+        for route, _builder_name in PAGE_BUILDERS:
+            page = self.detail_pages[route]
+            self._page_stack_idx[route] = self.stack.addWidget(page)
+            sc = page if isinstance(page, ScrollArea) else page.findChild(ScrollArea)
+            if sc is not None:
+                self._page_scrolls[route] = sc
+        # 兼容旧属性名（仅索引别名，不产生重复页面/入口）
+        self._island_settings_idx = self._page_stack_idx["appearance:island"]
+        self._card_idx = self._page_stack_idx["appearance:card"]
+        self._ap_page_idx = self._page_stack_idx["appearance:page"]
+        self._update_idx = self._page_stack_idx["system:update"]
+        self._report_idx = self._page_stack_idx["system:report"]
+        self._about_idx = self._page_stack_idx["system:about"]
+        self.page_registry = {
+            **{cid: {"route": cid, "kind": "category", "title": title, "icon": icon, "subtitle": sub}
+               for cid, title, icon, sub in CATEGORIES},
+            **{rid: {"route": rid, "kind": "subpage", "parent": parent, "title": title,
+                     "sub": rid.split(":", 1)[1]}
+               for rid, parent, title in SUBPAGES},
+        }
 
         body = QtWidgets.QWidget()
         body_lay = QtWidgets.QHBoxLayout(body)
@@ -1311,22 +1367,17 @@ class SettingsPanel(QtWidgets.QWidget):
         cur_style = self.cb.get("get_style", lambda: "snap")()
         self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
         self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
-        # CONTAINER_ENTRIES: 灵动岛外观参数入口 + 按钮 / 胶囊 / 卡片 / 页面入口
+        # T02_PLACEHOLDER_REMOVED: 按钮 / 胶囊占位子页移除（旧路由回外观）；保留有真实参数的三组入口（T03 改高级外观折叠）
         self.island_entry = CategoryRow("__island__", "灵动岛", "island", "边缘白边粗细")
         self.island_entry.clicked.connect(lambda _cid: self._open_island_settings())
-        self.button_entry = CategoryRow("__button__", "按钮", "button", "3×3 格 · 正圆")
-        self.button_entry.clicked.connect(lambda _cid: self._open_button_settings())
-        self.capsule_entry = CategoryRow("__capsule__", "胶囊", "capsule", "3×7 格 · 横向胶囊")
-        self.capsule_entry.clicked.connect(lambda _cid: self._open_capsule_settings())
-        self.card_entry = CategoryRow("__card__", "卡片", "card", "7×7 格 · G2 圆角 · 光效")
+        self.card_entry = CategoryRow("__card__", "卡片", "card", "圆角 · G2 曲线 · 光效")
         self.card_entry.clicked.connect(lambda _cid: self._open_card_settings())
-        self.page_entry = CategoryRow("__pages__", "页面", "apps", "展开宽度 · 圆角与页面功能")
+        self.page_entry = CategoryRow("__pages__", "页面", "apps", "展开宽度 · 圆角")
         self.page_entry.clicked.connect(lambda _cid: self._open_appearance_pages())
         page = self._wrap(Label("主题", 12, level=2), self.theme_picker,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
                           self.island_entry,
-                          self.button_entry, self.capsule_entry,
                           self.card_entry, self.page_entry, None)
         return self._scroll_wrap(page)
 
@@ -1336,8 +1387,7 @@ class SettingsPanel(QtWidgets.QWidget):
             "island_edge_width", 0.0, 6.0, 1.2, lambda v: f"{v:.1f}px",
             "灵动岛与灵动球边缘白边粗细（0 = 关闭）")
         return self._scroll_wrap(self._wrap(
-            Label("白边粗细", 12, level=2), self.island_edge_slider,
-            Label("更多灵动岛外观设置将在这里加入", 11.5, level=3), None))
+            Label("白边粗细", 12, level=2), self.island_edge_slider, None))
 
     def _page_home(self):
         """HOME_CUSTOM: 主页自定义——各区块显示开关。"""
@@ -1561,6 +1611,7 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _page_pages(self):
         # ROW_ONE: 一行一项，不挤成两列；开关键自动贴到右沿；PAGE_SORT: 支持点击「排序」后拖动换位
+        # T02_MUSIC_SOURCE: 原一级「音乐」的播放列表文件夹迁移到本页独立「音乐来源」组
         entries = [(key, title, self.cb["is_page_on"](key)) for key, title in self.cb["get_pages"]()]
         self.page_list = PageSortList(entries)
         self.page_list.toggle_cb = lambda k, on: self.cb["page"](k, on)
@@ -1570,31 +1621,29 @@ class SettingsPanel(QtWidgets.QWidget):
         self.sort_btn = PillButton("排序", G.SLIDERS, height=28)
         self.sort_btn.clicked.connect(self._toggle_page_sort)
         header = hbox(Label("显示页面", 12, level=2), None, self.sort_btn, spacing=8)
-        return self._wrap(header, self.page_list, None)
+        page = self._wrap(header, self.page_list, 12, self._music_source_group(), None)
+        return self._scroll_wrap(page)
+
+    def _music_source_group(self) -> QtWidgets.QWidget:
+        """T02_MUSIC_SOURCE: 功能中心 → 音乐来源（播放列表文件夹，独立于灵动球音乐挂载）。"""
+        self.playlist_btn = PillButton("选择文件夹", height=28)
+        self.playlist_btn.clicked.connect(self._choose_playlist)
+        self.playlist_info = Label("", 11.5, level=3)
+        self._refresh_playlist()
+        row = hbox(self.playlist_btn, (self.playlist_info, 1), spacing=6)
+        box = QtWidgets.QWidget()
+        box.setLayout(vbox(Label("音乐来源", 12, level=2),
+                          Label("播放列表文件夹", 11.5, level=3), row,
+                          spacing=8, margins=(0, 0, 0, 0)))
+        self._music_source_box = box
+        self._anchor_widgets["music_source"] = box
+        return box
 
     def _toggle_page_sort(self):
         self._page_sorting = not getattr(self, "_page_sorting", False)
         on = self._page_sorting
         self.page_list.set_sorting(on)
         self.sort_btn.set_text("完成" if on else "排序")
-
-    def _page_button_container(self):
-        """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器，3×3 正圆）。"""
-        from .containers import button_size
-        size = button_size()
-        hint = Label(f"按钮 · 正圆 · 3×3 格（{size}×{size}px）· 任何情况下不形变", 12, level=2,
-                     align=Qt.AlignmentFlag.AlignCenter, wrap=True)
-        more = Label("更多按钮设置 · 敬请期待", 11.5, level=3, align=Qt.AlignmentFlag.AlignCenter)
-        return self._wrap(hint, more, None)
-
-    def _page_capsule_container(self):
-        """CONTAINER_CAPSULE_SUBPAGE: 外观 → 胶囊（中等容器，3×7 横向半圆端）。"""
-        from .containers import capsule_size
-        w, h = capsule_size()
-        hint = Label(f"胶囊 · 横向胶囊（左右半圆）· 3×7 格（{w}×{h}px）", 12, level=2,
-                     align=Qt.AlignmentFlag.AlignCenter, wrap=True)
-        more = Label("更多胶囊设置 · 敬请期待", 11.5, level=3, align=Qt.AlignmentFlag.AlignCenter)
-        return self._wrap(hint, more, None)
 
     def _page_appearance_page(self):
         """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（展开宽度 + 圆角调节 + 后续页面相关新功能）。"""
@@ -1618,9 +1667,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.corner_slider.moved.connect(lambda v: self._corner_label(v))
         self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 60.0))
         self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 60.0))
-        hint = Label("更多页面相关功能将在这里加入", 11.5, level=3)
         return self._wrap(Label("展开宽度", 12, level=2), self.width_slider,
-                          Label("圆角", 12, level=2), self.corner_slider, hint, None)
+                          Label("圆角", 12, level=2), self.corner_slider, None)
 
     def _page_behavior(self):
         self.t_pt = Toggle("可穿透", self.cb["get_passthrough"]())
@@ -1652,338 +1700,131 @@ class SettingsPanel(QtWidgets.QWidget):
         self.station_seg.set_index(1 if _act == "move" else 0)
         self.station_seg.changed.connect(
             lambda i: self.cb.get("station_action", lambda a: None)("move" if i else "copy"))
-        # BALL_MOUNT: 灵动球入口子页
-        self.ball_entry = CategoryRow("__ball__", "灵动球", "apps", "挂载功能 · 左右邻位切换")
-        self.ball_entry.clicked.connect(lambda _cid: self._open_ball_settings())
-        return self._wrap(Label("交互与显示", 12, level=2), box, self.ball_entry,
+        # T02_MERGE_BALL: 灵动球入口/子页统一到一级分类「灵动球」，行为页不再保留重复入口
+        return self._wrap(Label("交互与显示", 12, level=2), box,
                           Label("拖入中转站动作", 12, level=2), self.station_seg,
                           Label("复制：保留原文件；移动：会把原文件移入中转站", 11.5, level=3), None)
 
-    # ---------- BALL_AVAILABLE: 功能区「功能挂载」 ----------
-    # ---------- 功能挂载入口 / 子页 ----------
+    # ---------- T02 灵动球：合并旧「功能挂载」与「行为 → 灵动球」 ----------
+    # 顺序：总开关 → 已挂载 → 添加功能 → 切换方式 → 时钟与天气显示设置
     _FUNC_ICONS = {"clock": "clock", "weather": "weather", "date": "date", "music": "music"}
-    _FUNC_DESC = {"weather": "图标 + 温度", "date": "月 / 日", "music": "播放 / 暂停"}
 
-    def _ordered_func_ids(self) -> list[str]:
-        """FUNC_ENTRY: 功能挂载列表顺序：已挂载（ball_mounted 顺序）在前，其余按 FUNC_ORDER 在后。"""
-        mounted = self._ball_mounted_now()
-        return mounted + [f for f in FUNC_ORDER if f not in mounted]
+    @staticmethod
+    def _full_width(w):
+        w.setFixedHeight(28)
+        w.setMinimumWidth(0)
+        w.setMaximumWidth(16777215)
+        w.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        return w
 
-    def _func_subtitle(self, fid: str) -> str:
-        on = fid in self._ball_available_now()
-        if fid == "clock":
-            style = str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits")
-            bits = [dict(CLOCK_BALL_STYLES).get(style, "纯数字")]
-            if bool(self.cb.get("get_clock_seconds", lambda: True)()):
-                bits.append("秒")
-            if bool(self.cb.get("get_clock_center", lambda: False)()):
-                bits.append("居中")
-            if bool(self.cb.get("get_clock_ampm", lambda: False)()):
-                bits.append("AM/PM")
-            desc = " · ".join(bits)
-        elif fid == "weather":
-            labels = dict(WEATHER_ITEMS)
-            names = [labels.get(k, k) for k in self._weather_items_now()]
-            if len(names) > 3:
-                desc = " · ".join(names[:3]) + " …"
-            else:
-                desc = " · ".join(names) if names else "未选择显示项"
-        else:
-            desc = self._FUNC_DESC.get(fid, "")
-        return ("已挂载 · " if on else "未挂载 · ") + desc
+    @staticmethod
+    def _clear_layout(lay) -> None:
+        if lay is None:
+            return
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+            sub = it.layout()
+            if sub is not None:
+                SettingsPanel._clear_layout(sub)
 
-    def _page_mount(self):
-        """BALL_AVAILABLE: 设置 → 功能挂载——功能入口（各自子页设置）+ 拖动排序 + 切换方式。"""
-        self.mount_func_toggles: dict[str, Toggle] = {}
-        entries = [(fid, FUNC_NAMES.get(fid, fid), self._FUNC_ICONS.get(fid, "mount"),
-                    self._func_subtitle(fid))
-                   for fid in self._ordered_func_ids()]
-        self.mount_list = MountSortList(entries)
-        self.mount_list.click_cb = self._open_func_settings
-        self.mount_list.order_changed.connect(self._on_mount_order_changed)
-        self.mount_rows = self.mount_list.by_fid()
-        _avail = set(self._ball_available_now())
-        for _r in self.mount_list.rows:
-            _r.mounted = _r.fid in _avail
-        self.mount_clock_entry = self.mount_rows.get("clock")   # 兼容旧属性
-        self._mount_sorting = False
-        self.mount_sort_btn = PillButton("排序", G.SLIDERS, height=28)
-        self.mount_sort_btn.clicked.connect(self._toggle_mount_sort)
-        header = hbox(Label("可挂载为灵动球的功能", 12, level=2), None, self.mount_sort_btn, spacing=8)
-        # BALL_LOOP_SETTING: 切换方式控件放在「功能挂载」页：左「到头停住」/ 右「环形循环」
-        self.mount_loop_seg = Segmented(["到头停住", "环形循环"], height=28)
-        self.mount_loop_seg.set_index(1 if self.cb.get("get_ball_loop", lambda: False)() else 0)
-        self.mount_loop_seg.changed.connect(lambda i: self.cb.get("ball_loop", lambda x: None)(i == 1))
-        return self._scroll_wrap(self._wrap(
-            header, self.mount_list,
-            Label("切换方式", 12, level=2), self.mount_loop_seg,
-            Label("到头停住：两端不回绕，端点侧不显示球", 11.5, level=3),
-            None))
-
-    def _toggle_mount_sort(self):
-        """FUNC_ENTRY: 「排序」按钮切换拖动排序态。"""
-        self._mount_sorting = not getattr(self, "_mount_sorting", False)
-        on = self._mount_sorting
-        self.mount_list.set_sorting(on)
-        self.mount_sort_btn.set_text("完成" if on else "排序")
-
-    def _on_mount_order_changed(self, keys: list[str]):
-        cur = set(self._ball_mounted_now())
-        order = [k for k in keys if k in cur]
-        if order:
-            self.cb.get("ball_mounted", lambda x: None)(order)
-        self._refresh_mount_toggles()
-
-    def _page_clock(self):
-        """FUNC_ENTRY: 功能挂载 → 时钟 子页（挂载开关 + 灵动岛/灵动球时钟细化设置）。"""
-        self.mount_clock_toggle = Toggle("可挂载为灵动球", "clock" in self._ball_available_now())
-        self.mount_clock_toggle.setFixedHeight(28)
-        self.mount_clock_toggle.setMinimumWidth(0)
-        self.mount_clock_toggle.setMaximumWidth(16777215)
-        self.mount_clock_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                              QtWidgets.QSizePolicy.Policy.Fixed)
-        self.mount_clock_toggle.changed.connect(lambda on: self._set_ball_available("clock", bool(on)))
-        self.mount_func_toggles["clock"] = self.mount_clock_toggle
-        # CLOCK_MOUNT: 灵动岛时钟细化设置
+    def _build_ball_clock_box(self) -> QtWidgets.QWidget:
+        """T02_BALL_CLOCK: 时钟显示设置（复用旧时钟细化控件；挂载由上方挂载列表统一管理）。"""
         clock_rows = QtWidgets.QVBoxLayout()
         clock_rows.setSpacing(2)
         clock_rows.setContentsMargins(0, 0, 0, 0)
-        self.mount_clock_seconds = Toggle("显示秒", bool(self.cb.get("get_clock_seconds", lambda: True)()))
-        self.mount_clock_seconds.setFixedHeight(28)
-        self.mount_clock_seconds.setMinimumWidth(0)
-        self.mount_clock_seconds.setMaximumWidth(16777215)
-        self.mount_clock_seconds.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                               QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mount_clock_seconds = self._full_width(
+            Toggle("显示秒", bool(self.cb.get("get_clock_seconds", lambda: True)())))
         self.mount_clock_seconds.changed.connect(
-            lambda on: (self.cb.get("clock_seconds", lambda x: None)(bool(on)), self._refresh_func_entries()))
-        self.mount_clock_center = Toggle("居中显示", bool(self.cb.get("get_clock_center", lambda: False)()))
-        self.mount_clock_center.setFixedHeight(28)
-        self.mount_clock_center.setMinimumWidth(0)
-        self.mount_clock_center.setMaximumWidth(16777215)
-        self.mount_clock_center.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                              QtWidgets.QSizePolicy.Policy.Fixed)
+            lambda on: self.cb.get("clock_seconds", lambda x: None)(bool(on)))
+        self.mount_clock_center = self._full_width(
+            Toggle("居中显示", bool(self.cb.get("get_clock_center", lambda: False)())))
         self.mount_clock_center.changed.connect(
-            lambda on: (self.cb.get("clock_center", lambda x: None)(bool(on)), self._refresh_func_entries()))
-        # CLOCK_AMPM: 12 小时制 + AM/PM 显示开关
-        self.mount_clock_ampm = Toggle("显示 AM / PM", bool(self.cb.get("get_clock_ampm", lambda: False)()))
-        self.mount_clock_ampm.setFixedHeight(28)
-        self.mount_clock_ampm.setMinimumWidth(0)
-        self.mount_clock_ampm.setMaximumWidth(16777215)
-        self.mount_clock_ampm.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                            QtWidgets.QSizePolicy.Policy.Fixed)
+            lambda on: self.cb.get("clock_center", lambda x: None)(bool(on)))
+        self.mount_clock_ampm = self._full_width(
+            Toggle("显示 AM / PM", bool(self.cb.get("get_clock_ampm", lambda: False)())))
         self.mount_clock_ampm.changed.connect(
-            lambda on: (self.cb.get("clock_ampm", lambda x: None)(bool(on)), self._refresh_func_entries()))
-        clock_rows.addWidget(self.mount_clock_seconds)
-        clock_rows.addWidget(self.mount_clock_center)
-        clock_rows.addWidget(self.mount_clock_ampm)
+            lambda on: self.cb.get("clock_ampm", lambda x: None)(bool(on)))
+        for _t in (self.mount_clock_seconds, self.mount_clock_center, self.mount_clock_ampm):
+            clock_rows.addWidget(_t)
         clock_box = QtWidgets.QWidget()
         clock_box.setLayout(clock_rows)
-        # CLOCK_BALL_PICKER: 灵动球样式改为圆角正方形预览（8 种），点击即切换
+        # CLOCK_BALL_PICKER: 灵动球样式圆角正方形预览（8 种）
         self.mount_clock_ball = ClockBallPicker(
             str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits"))
         self.mount_clock_ball.picked.connect(
-            lambda key: (self.cb.get("clock_ball", lambda x: None)(key), self._refresh_func_entries()))
-        return self._scroll_wrap(self._wrap(
-            Label("挂载", 12, level=2), self.mount_clock_toggle,
-            Label("关闭后将从「灵动球」挂载列表移除", 11.5, level=3),
+            lambda key: self.cb.get("clock_ball", lambda x: None)(key))
+        box = QtWidgets.QWidget()
+        box.setLayout(vbox(
+            Label("时钟显示设置", 12, level=2),
             Label("灵动岛", 12, level=2), clock_box,
             Label("灵动岛：显示秒 / 居中显示 / AM/PM", 11.5, level=3),
             Label("灵动球样式", 12, level=2), self.mount_clock_ball,
-            None))
+            spacing=10, margins=(0, 0, 0, 0)))
+        self._anchor_widgets["func:clock"] = box
+        return box
 
-    def _page_func_subpage(self, fid: str):
-        """FUNC_ENTRY: 天气 / 日期 / 音乐 挂载子页（挂载开关 + 功能细化设置）。"""
-        name = FUNC_NAMES.get(fid, fid)
-        tg = Toggle("可挂载为灵动球", fid in self._ball_available_now())
-        tg.setFixedHeight(28)
-        tg.setMinimumWidth(0)
-        tg.setMaximumWidth(16777215)
-        tg.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-        tg.changed.connect(lambda on, k=fid: self._set_ball_available(k, bool(on)))
-        self.mount_func_toggles[fid] = tg
-        items = [Label("挂载", 12, level=2), tg,
-                 Label("关闭后将从「灵动球」挂载列表移除", 11.5, level=3)]
-        if fid == "weather":
-            # WEATHER_MOUNT: 天气挂载可选显示项（空气质量 / 湿度 / 雨 / 气温 / 紫外线指数 / 风）
-            self.weather_item_toggles: dict[str, Toggle] = {}
-            cur = set(self._weather_items_now())
-            wrows = QtWidgets.QVBoxLayout()
-            wrows.setSpacing(2)
-            wrows.setContentsMargins(0, 0, 0, 0)
-            for key, label in WEATHER_ITEMS:
-                wt = Toggle(label, key in cur)
-                wt.setFixedHeight(28)
-                wt.setMinimumWidth(0)
-                wt.setMaximumWidth(16777215)
-                wt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-                wt.changed.connect(lambda on, k=key: self._set_weather_item(k, bool(on)))
-                self.weather_item_toggles[key] = wt
-                wrows.addWidget(wt)
-            wbox = QtWidgets.QWidget()
-            wbox.setLayout(wrows)
-            # WEATHER_WIND_BALL: 天气灵动球展示哪一项（气温 / 风）
-            self.weather_ball_seg = Segmented(["气温", "风"], height=28)
-            self.weather_ball_seg.set_index(
-                1 if str(self.cb.get("get_weather_ball", lambda: "temp")()) == "wind" else 0)
-            self.weather_ball_seg.changed.connect(
-                lambda i: self.cb.get("weather_ball", lambda x: None)("wind" if i == 1 else "temp"))
-            items += [Label("显示内容", 12, level=2), wbox,
-                      Label("灵动球内容", 12, level=2), self.weather_ball_seg]
-        else:
-            items += [Label(name, 12, level=2),
-                      Label(f"更多{name}设置 · 敬请期待", 11.5, level=3)]
-        items.append(None)
-        return self._scroll_wrap(self._wrap(*items))
-
-    def _weather_items_now(self) -> list[str]:
-        raw = self.cb.get("get_weather_items", lambda: list(WEATHER_DEFAULT_ITEMS))() or []
-        return [k for k in WEATHER_ITEM_IDS if k in raw]
-
-    def _set_weather_item(self, key: str, on: bool):
-        if key not in WEATHER_ITEM_IDS:
-            return
-        cur = self._weather_items_now()
-        if on and key not in cur:
-            cur.append(key)
-        elif not on:
-            cur = [k for k in cur if k != key]
-        self.cb.get("weather_items", lambda lst: None)(cur)
-        self._refresh_func_entries()
-
-    def _open_func_settings(self, fid: str):
-        """FUNC_ENTRY: 功能挂载 → 对应功能子页。"""
-        if fid not in FUNC_NAMES or fid not in getattr(self, "_func_pages", {}):
-            return
-        self._sync_func_controls(fid)
-        self._sub = f"func:{fid}"
-        self._current = "mount"
-        self.title.setText(FUNC_NAMES.get(fid, fid))
-        self.back_btn.setVisible(True)
-        self._slide_to(self._func_pages[fid], 1)
-
-    def _open_clock_settings(self):
-        """CLOCK_ENTRY: 功能挂载 → 时钟 子页（兼容入口）。"""
-        self._open_func_settings("clock")
-
-    def _sync_func_controls(self, fid: str):
-        """FUNC_ENTRY: 打开功能子页时把控件同步为当前配置。"""
-        tg = getattr(self, "mount_func_toggles", {}).get(fid)
-        if tg is not None:
-            want = fid in self._ball_available_now()
-            if bool(tg.on) != want:
-                tg.on = want
-                try:
-                    tg._start_anim(1.0 if want else 0.0)
-                except Exception:  # noqa: BLE001
-                    tg.update()
-        if fid == "weather":
-            cur = set(self._weather_items_now())
-            for key, wt in getattr(self, "weather_item_toggles", {}).items():
-                want = key in cur
-                if bool(wt.on) != want:
-                    wt.on = want
-                    try:
-                        wt._start_anim(1.0 if want else 0.0)
-                    except Exception:  # noqa: BLE001
-                        wt.update()
-            seg = getattr(self, "weather_ball_seg", None)
-            if seg is not None:
-                want_i = 1 if str(self.cb.get("get_weather_ball", lambda: "temp")()) == "wind" else 0
-                if getattr(seg, "index", want_i) != want_i:
-                    seg.set_index(want_i)
-            return
-        if fid != "clock":
-            return
-        for attr, getter, default in (
-                ("mount_clock_seconds", "get_clock_seconds", True),
-                ("mount_clock_center", "get_clock_center", False),
-                ("mount_clock_ampm", "get_clock_ampm", False)):
-            w = getattr(self, attr, None)
-            if w is None:
-                continue
-            want = bool(self.cb.get(getter, lambda d=default: d)())
-            if bool(w.on) != want:
-                w.on = want
-                try:
-                    w._start_anim(1.0 if want else 0.0)
-                except Exception:  # noqa: BLE001
-                    w.update()
-        picker = getattr(self, "mount_clock_ball", None)
-        if picker is not None:
-            picker.set_current(str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits"))
-
-    def _refresh_func_entries(self):
-        """FUNC_ENTRY: 更新功能挂载页各入口副标题（挂载状态 + 当前设置）。"""
-        rows = getattr(self, "mount_rows", None)
-        if not rows:
-            return
-        cur = set(self._ball_available_now())
-        for fid, row in rows.items():
-            sub = self._func_subtitle(fid)
-            on = fid in cur
-            changed = False
-            if row.subtitle != sub:
-                row.subtitle = sub
-                changed = True
-            if row.mounted != on:
-                row.mounted = on
-                changed = True
-            if changed:
-                row.update()
-
-    def _refresh_clock_entry(self):
-        self._refresh_func_entries()
-
-    def _ball_available_now(self) -> list[str]:
-        raw = self.cb.get("get_ball_available", lambda: list(FUNC_ORDER))() or []
-        return [f for f in FUNC_ORDER if f in raw]
-
-    def _set_ball_available(self, fid: str, on: bool):
-        if fid not in FUNC_NAMES:
-            return
-        cur = self._ball_available_now()
-        if on and fid not in cur:
-            cur.append(fid)
-        elif not on:
-            cur = [f for f in cur if f != fid]
-        self.cb.get("ball_available", lambda lst: None)(cur)
-        self._refresh_ball_ui()
-        self._refresh_mount_toggles()
-
-    def _refresh_mount_toggles(self):
-        """BALL_AVAILABLE_SYNC: 「功能挂载」子页开关状态与当前已挂载功能（灵动球出现）保持一致。"""
-        cur = set(self._ball_available_now())
-        for fid, t in getattr(self, "mount_func_toggles", {}).items():
-            want = fid in cur
-            if bool(t.on) != want:
-                t.on = want
-                try:
-                    t._start_anim(1.0 if want else 0.0)
-                except Exception:  # noqa: BLE001
-                    t.update()
-        self._refresh_func_entries()
-        # 挂载顺序变化（如重新开启功能被追加到末尾）时同步列表行顺序
-        lst = getattr(self, "mount_list", None)
-        if lst is not None:
-            ids = self._ordered_func_ids()
-            if [r.fid for r in lst._order] != ids:
-                lst.set_order(ids, animate=lst._sorting)
+    def _build_ball_weather_box(self) -> QtWidgets.QWidget:
+        """T02_BALL_WEATHER: 天气显示设置（复用旧天气显示项与灵动球内容控件；挂载由列表统一管理）。"""
+        self.weather_item_toggles: dict[str, Toggle] = {}
+        cur = set(self._weather_items_now())
+        wrows = QtWidgets.QVBoxLayout()
+        wrows.setSpacing(2)
+        wrows.setContentsMargins(0, 0, 0, 0)
+        for key, label in WEATHER_ITEMS:
+            wt = self._full_width(Toggle(label, key in cur))
+            wt.changed.connect(lambda on, k=key: self._set_weather_item(k, bool(on)))
+            self.weather_item_toggles[key] = wt
+            wrows.addWidget(wt)
+        wbox = QtWidgets.QWidget()
+        wbox.setLayout(wrows)
+        self.weather_ball_seg = Segmented(["气温", "风"], height=28)
+        self.weather_ball_seg.set_index(
+            1 if str(self.cb.get("get_weather_ball", lambda: "temp")()) == "wind" else 0)
+        self.weather_ball_seg.changed.connect(
+            lambda i: self.cb.get("weather_ball", lambda x: None)("wind" if i == 1 else "temp"))
+        box = QtWidgets.QWidget()
+        box.setLayout(vbox(
+            Label("天气显示设置", 12, level=2),
+            Label("显示内容", 12, level=2), wbox,
+            Label("灵动球内容", 12, level=2), self.weather_ball_seg,
+            spacing=10, margins=(0, 0, 0, 0)))
+        self._anchor_widgets["func:weather"] = box
+        return box
 
     def _page_ball(self):
-        """BALL_MOUNT: 灵动球设置子页（开关、挂载列表上移/下移/移除/添加；切换方式已移至「功能挂载」）。"""
-        self.ball_toggle = Toggle("启用挂载功能", bool(self.cb.get("get_ball_enabled", lambda: True)()))
-        self.ball_toggle.setFixedHeight(28)
-        self.ball_toggle.setMinimumWidth(0)
-        self.ball_toggle.setMaximumWidth(16777215)
-        self.ball_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        """T02_BALL_PAGE: 唯一灵动球页（总开关 / 已挂载 / 添加功能 / 切换方式 / 时钟与天气显示设置）。"""
+        self.ball_toggle = self._full_width(
+            Toggle("启用挂载功能", bool(self.cb.get("get_ball_enabled", lambda: True)())))
         self.ball_toggle.changed.connect(lambda on: self.cb.get("ball_enabled", lambda x: None)(on))
-        self.ball_dyn = QtWidgets.QWidget()
-        self.ball_dyn_lay = QtWidgets.QVBoxLayout(self.ball_dyn)
-        self.ball_dyn_lay.setContentsMargins(0, 0, 0, 0)
-        self.ball_dyn_lay.setSpacing(5)
+        self.ball_mounted_box = QtWidgets.QWidget()
+        self.ball_mounted_lay = QtWidgets.QVBoxLayout(self.ball_mounted_box)
+        self.ball_mounted_lay.setContentsMargins(0, 0, 0, 0)
+        self.ball_mounted_lay.setSpacing(5)
+        self.ball_add_box = QtWidgets.QWidget()
+        self.ball_add_lay = QtWidgets.QVBoxLayout(self.ball_add_box)
+        self.ball_add_lay.setContentsMargins(0, 0, 0, 0)
+        self.ball_add_lay.setSpacing(5)
+        self._ball_row_widgets: dict[str, QtWidgets.QWidget] = {}
         self._refresh_ball_ui()
-        page = self._wrap(Label("挂载功能", 12, level=2), self.ball_toggle,
-                          Label("挂载列表（最多 5 个）", 12, level=2), self.ball_dyn, None)
+        # BALL_LOOP_SETTING: 切换方式（左 到头停住 / 右 环形循环）
+        self.mount_loop_seg = Segmented(["到头停住", "环形循环"], height=28)
+        self.mount_loop_seg.set_index(1 if self.cb.get("get_ball_loop", lambda: False)() else 0)
+        self.mount_loop_seg.changed.connect(lambda i: self.cb.get("ball_loop", lambda x: None)(i == 1))
+        page = self._wrap(
+            Label("挂载功能", 12, level=2), self.ball_toggle,
+            Label("关闭后收起态仍显示原「时钟 / 小形象」视图，挂载顺序与显示设置保留", 11.5, level=3),
+            Label("已挂载 (最多 5 个)", 12, level=2), self.ball_mounted_box,
+            Label("添加功能", 12, level=2), self.ball_add_box,
+            Label("切换方式", 12, level=2), self.mount_loop_seg,
+            Label("到头停住：两端不回绕，端点侧不显示球", 11.5, level=3),
+            8,
+            self._build_ball_clock_box(),
+            self._build_ball_weather_box(),
+            None)
         return self._scroll_wrap(page)
 
     def _ball_mounted_now(self) -> list[str]:
@@ -1997,7 +1838,6 @@ class SettingsPanel(QtWidgets.QWidget):
     def _set_ball_mounted(self, lst: list[str]):
         self.cb.get("ball_mounted", lambda x: None)(list(lst)[:5])
         self._refresh_ball_ui()
-        self._refresh_mount_toggles()   # BALL_AVAILABLE_SYNC: 联动「功能挂载」开关
 
     def _add_ball(self, fid: str):
         cur = self._ball_mounted_now()
@@ -2018,17 +1858,15 @@ class SettingsPanel(QtWidgets.QWidget):
         return True
 
     def _refresh_ball_ui(self):
-        lay = getattr(self, "ball_dyn_lay", None)
-        if lay is None:
+        if not hasattr(self, "ball_mounted_lay"):
             return
-        while lay.count():
-            it = lay.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.deleteLater()
+        self._clear_layout(self.ball_mounted_lay)
+        self._clear_layout(self.ball_add_lay)
+        self._ball_row_widgets = {}
         mounted = self._ball_mounted_now()
         if not mounted:
-            lay.addWidget(Label("尚未挂载功能（收起态仍显示原「时钟 / 小形象」视图）", 11.5, level=3, wrap=True))
+            self.ball_mounted_lay.addWidget(
+                Label("尚未挂载功能（收起态仍显示原「时钟 / 小形象」视图）", 11.5, level=3, wrap=True))
         for i, fid in enumerate(mounted):
             row = QtWidgets.QWidget()
             rl = hbox(Label(f"{i + 1}. {FUNC_NAMES.get(fid, fid)}", 12, level=1), None, spacing=4)
@@ -2050,12 +1888,12 @@ class SettingsPanel(QtWidgets.QWidget):
             rm.clicked.connect(lambda fid=fid: self._remove_ball(fid))
             rl.addWidget(rm)
             row.setLayout(rl)
-            lay.addWidget(row)
+            self.ball_mounted_lay.addWidget(row)
+            self._ball_row_widgets.setdefault(fid, row)
         avail = [f for f in FUNC_ORDER if f not in mounted]
         if len(mounted) >= 5:
-            lay.addWidget(Label("已达到最多 5 个挂载功能", 11.5, level=3))
+            self.ball_add_lay.addWidget(Label("已达到最多 5 个挂载功能", 11.5, level=3))
         elif avail:
-            lay.addWidget(Label("添加功能", 11.5, level=3))
             for fid in avail:
                 row = QtWidgets.QWidget()
                 btn = PillButton(f"+ {FUNC_NAMES.get(fid, fid)}", height=28)
@@ -2063,25 +1901,43 @@ class SettingsPanel(QtWidgets.QWidget):
                 btn.GROW = 0.0
                 btn.clicked.connect(lambda fid=fid: self._add_ball(fid))
                 row.setLayout(hbox(btn, None, spacing=0))
-                lay.addWidget(row)
+                self.ball_add_lay.addWidget(row)
+                self._ball_row_widgets.setdefault("add:" + fid, row)
+        else:
+            self.ball_add_lay.addWidget(Label("已挂载全部可用功能", 11.5, level=3))
 
-    def _open_ball_settings(self):
+    def _weather_items_now(self) -> list[str]:
+        raw = self.cb.get("get_weather_items", lambda: list(WEATHER_DEFAULT_ITEMS))() or []
+        return [k for k in WEATHER_ITEM_IDS if k in raw]
+
+    def _set_weather_item(self, key: str, on: bool):
+        if key not in WEATHER_ITEM_IDS:
+            return
+        cur = self._weather_items_now()
+        if on and key not in cur:
+            cur.append(key)
+        elif not on:
+            cur = [k for k in cur if k != key]
+        self.cb.get("weather_items", lambda lst: None)(cur)
+
+    def _ball_available_now(self) -> list[str]:
+        raw = self.cb.get("get_ball_available", lambda: list(FUNC_ORDER))() or []
+        return [f for f in FUNC_ORDER if f in raw]
+
+    def _set_ball_available(self, fid: str, on: bool):
+        """兼容旧接口：通过允许集合同步挂载（新界面直接操作挂载列表）。"""
+        if fid not in FUNC_NAMES:
+            return
+        cur = self._ball_available_now()
+        if on and fid not in cur:
+            cur.append(fid)
+        elif not on:
+            cur = [f for f in cur if f != fid]
+        self.cb.get("ball_available", lambda lst: None)(cur)
         self._refresh_ball_ui()
-        self._sub = "ball"
-        self._current = "behavior"
-        self.title.setText("灵动球")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._ball_idx, 1)
-
-    def _page_music(self):
-        self.playlist_btn = PillButton("选择文件夹", height=28)
-        self.playlist_btn.clicked.connect(self._choose_playlist)
-        self.playlist_info = Label("", 11.5, level=3)
-        self._refresh_playlist()
-        row = hbox(self.playlist_btn, (self.playlist_info, 1), spacing=6)
-        return self._wrap(Label("播放列表来源", 12, level=2), row, None)
 
     def _page_system(self):
+        """T02_SYSTEM_GROUPS: 系统 → 常用（更新/引导/报告）、设置管理（预设/维护/关于）、高级（位置/开发者/恢复默认）。"""
         b_edit = PillButton("编辑配置", height=28)
         b_edit.clicked.connect(self.cb["edit_config"])
         b_reload = PillButton("重载配置", height=28)
@@ -2092,18 +1948,14 @@ class SettingsPanel(QtWidgets.QWidget):
         self.t_remember.changed.connect(self._on_remember_pos)
         self.t_dev = Toggle("开发者模式", bool(self.cb.get("get_dev_enabled", lambda: False)()), width=152)
         self.t_dev.changed.connect(self._on_dev_toggle)
-        # UPDATE_IN_SYSTEM: 软件更新入口放到「系统」页
+        # 常用区
         self.update_entry = CategoryRow("__update__", "软件更新", "update", "检查更新 · 下载最新版")
         self.update_entry.clicked.connect(lambda _cid: self._open_update_settings())
-        # REPORT_ISSUE: 报告问题入口放到「系统」页（软件更新上方）
-        self.report_entry = CategoryRow("__report__", "报告问题", "report", "反馈 Bug · 功能建议 · 附带诊断信息")
-        self.report_entry.clicked.connect(lambda _cid: self._open_report_settings())
-        # ONBOARDING: 首次引导入口 + 恢复默认设置（重置后会重新触发引导）
         self.guide_entry = CategoryRow("__guide__", "使用引导", "info", "重新查看首次启动引导")
         self.guide_entry.clicked.connect(lambda _cid: self.cb.get("show_onboarding", lambda: None)())
-        self.reset_btn = PillButton("恢复默认设置", height=28)
-        self.reset_btn.clicked.connect(lambda: self.cb.get("reset_config", lambda: None)())
-        # PRESET_IMPORT_EXPORT: 设置预设 JSON 导入 / 导出入口
+        self.report_entry = CategoryRow("__report__", "报告问题", "report", "反馈 Bug · 功能建议 · 附带诊断信息")
+        self.report_entry.clicked.connect(lambda _cid: self._open_report_settings())
+        # 设置管理区
         b_export_preset = PillButton("导出设置预设 JSON", height=28)
         b_export_preset.clicked.connect(self._export_preset_dialog)
         b_import_preset = PillButton("导入设置预设 JSON", height=28)
@@ -2112,17 +1964,30 @@ class SettingsPanel(QtWidgets.QWidget):
         st = self.cb.get("get_preset_status", lambda: None)()
         if isinstance(st, (list, tuple)) and len(st) == 2:
             self._set_preset_status(bool(st[0]), str(st[1]))
-        return self._wrap(self.guide_entry, self.report_entry, self.update_entry,
-                          Label("预设导入 / 导出（JSON）", 12, level=2),
-                          _Para("把当前设置导出为 JSON 预设，可在其他设备导入并自动应用；"
-                                "导入前会自动备份当前配置，设备专属路径不会写入预设。预设中的 API Key 为明文，请勿公开分享。",
-                                11.5, 3),
-                          hbox(b_export_preset, b_import_preset, None, spacing=6),
-                          self.preset_status,
-                          Label("维护", 12, level=2),
-                          hbox(b_edit, b_reload, b_data, None, spacing=6),
-                          Label("高级", 12, level=2), self.t_remember, self.t_dev,
-                          hbox(self.reset_btn, None, spacing=6), None)
+        self.about_entry = CategoryRow("__about__", "关于与更新记录", "info", "版本信息 · 更新记录")
+        self.about_entry.clicked.connect(lambda _cid: self._open_about_settings())
+        # 高级区
+        self.reset_btn = PillButton("恢复默认设置", height=28)
+        self.reset_btn.clicked.connect(lambda: self.cb.get("reset_config", lambda: None)())
+        page = self._wrap(
+            Label("常用", 12, level=2),
+            self.update_entry, self.guide_entry, self.report_entry,
+            10,
+            Label("设置管理", 12, level=2),
+            Label("预设导入 / 导出（JSON）", 12, level=2),
+            _Para("把当前设置导出为 JSON 预设，可在其他设备导入并自动应用；"
+                  "导入前会自动备份当前配置，设备专属路径不会写入预设。预设中的 API Key 为明文，请勿公开分享。",
+                  11.5, 3),
+            hbox(b_export_preset, b_import_preset, None, spacing=6),
+            self.preset_status,
+            Label("维护", 12, level=2),
+            hbox(b_edit, b_reload, b_data, None, spacing=6),
+            self.about_entry,
+            10,
+            Label("高级", 12, level=2), self.t_remember, self.t_dev,
+            hbox(self.reset_btn, None, spacing=6),
+            None)
+        return self._scroll_wrap(page)
 
     def _set_preset_status(self, ok: bool, text: str):
         box = getattr(self, "preset_status", None)
@@ -2166,27 +2031,16 @@ class SettingsPanel(QtWidgets.QWidget):
             self._set_preset_status(True, str(msg))
 
     def _open_update_settings(self):
-        """UPDATE_IN_SYSTEM: 系统 → 软件更新 子页。"""
-        self._sub = "update"
-        self._current = "system"
-        self.title.setText("软件更新")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._update_idx, 1)
-        # UPDATE_INSTALL: 每次进入更新页都重新核对已下载的安装包，可再次提示安装
-        self._update_prompt_shown = False
-        if not getattr(self, "_update_checked", False):
-            QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
-        elif getattr(self, "_update_release", None) is not None and not self._update_downloading:
-            QtCore.QTimer.singleShot(120, self._apply_update_state_after_check)
+        """T02_ROUTE: 系统 → 软件更新（统一经 open_route 分发）。"""
+        return self.open_route("system:update")
 
-    # ---------- 报告问题 ----------
     def _open_report_settings(self):
-        """REPORT_ISSUE: 系统 → 报告问题 子页。"""
-        self._sub = "report"
-        self._current = "system"
-        self.title.setText("报告问题")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._report_idx, 1)
+        """T02_ROUTE: 系统 → 报告问题。"""
+        return self.open_route("system:report")
+
+    def _open_about_settings(self):
+        """T02_ROUTE: 系统 → 关于与更新记录（原「版本」页面）。"""
+        return self.open_route("system:about")
 
     def _page_report(self):
         """REPORT_ISSUE: 报告问题——填写问题后打开 GitHub 新建 Issue 页面（自动带入标题与正文），并支持复制 / 本地留存。"""
@@ -2329,10 +2183,17 @@ class SettingsPanel(QtWidgets.QWidget):
 
     # ---------- 开发者模式 ----------
     def _apply_dev_visibility(self):
-        enabled = bool(self.cb.get("get_dev_enabled", lambda: False)())
-        row = getattr(self, "category_rows", {}).get("dev")
+        """T02_DEV_VISIBILITY: 开发者分类仅在开发者模式开启时显示；隐藏时移除焦点与布局占位。"""
+        enabled = self._dev_visible()
+        row = getattr(self, "category_rows", {}).get(DEV_CATEGORY_ID)
         if row is not None:
-            row.setVisible(enabled)
+            row.setVisible(bool(enabled))
+            if not enabled:
+                row.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                try:
+                    row.clearFocus()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _on_remember_pos(self, on: bool):
         try:
@@ -2361,6 +2222,10 @@ class SettingsPanel(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
         self._apply_dev_visibility()
+        if not bool(on):
+            r = getattr(self, "_route", None) or ""
+            if r == DEV_CATEGORY_ID or r.startswith(DEV_CATEGORY_ID + ":"):
+                self.open_route("system", direction=-1)
 
     def _page_version(self):
         """VERSION_PAGE: 版本信息 + 各版本号更新内容（向下滚动查看）。"""
@@ -2874,14 +2739,12 @@ class SettingsPanel(QtWidgets.QWidget):
         b_rerun.clicked.connect(self._confirm_rerun_onboarding)
         b_reset_all = PillButton("重置全部配置并重跑引导", height=28)
         b_reset_all.clicked.connect(lambda: self.cb.get("reset_config", lambda: None)())
-        self.test_entry = CategoryRow("__test__", "控件测试样张", "sliders", "液态玻璃 开关 / 滑块 / 分段 / 按钮预览")
-        self.test_entry.clicked.connect(lambda _cid: self._open_test_settings())
+        # T02_PLACEHOLDER_REMOVED: 控件测试样张占位页已移除（旧路由 dev:test/test 回落开发者页或系统）
         return self._wrap(
             Label("调试信息", 12, level=2), self.dev_info,
             Label("引导与测试（仅内测 / 开发验证）", 12, level=2),
             _Para("以下功能仅用于内测、测试或开发验证，普通用户无需操作。", 11.5, 3),
             self.onboarding_state,
-            self.test_entry,
             hbox(b_rerun, b_reset_all, None, spacing=6),
             Label("界面对齐", 12, level=2),
             self.t_grid,
@@ -2891,12 +2754,8 @@ class SettingsPanel(QtWidgets.QWidget):
             hbox(b_log, b_edit, b_restart, None, spacing=6), None)
 
     def _open_test_settings(self):
-        """TRIAL_DEV_SUBPAGE: 开发者 → 控件测试样张 子页（原「测试」一级入口）。"""
-        self._sub = "test"
-        self._current = "dev"
-        self.title.setText("测试")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._test_idx, 1)
+        """T02_PLACEHOLDER_REMOVED: 控件测试样张已移除；旧路由回落到可见开发者页或系统。"""
+        return self.open_route("test")
 
     def _confirm_rerun_onboarding(self):
         """DEV_RERUN_ONBOARDING: 仅重置引导状态并立即重开引导，不改其他已保存设置。
@@ -2924,43 +2783,6 @@ class SettingsPanel(QtWidgets.QWidget):
         dlg.closed.connect(_closed)
         self._confirm_dialog = dlg
         dlg.show_centered()
-
-    # ---------- 测试：液态玻璃控件样张（TRIAL_PAGE_01） ----------
-    def _page_test(self):
-        """照 glisse 试片右栏的形态展示开关 / 滑块 / 分段 / 按钮；只是样张，不接配置。"""
-        hint = Label("样张只看形态，不接任何设置", 11, level=3, wrap=True)
-
-        self._t_sw_a = TrialSwitch(True)
-        self._t_sw_b = TrialSwitch(True, w=68, h=26, knob_w=40.0, knob_h=24.0,
-                                    green="#34c759")
-        self._t_sw_c = TrialSwitch(True, w=56, h=22, knob_w=33.0, knob_h=19.0,
-                                   green="#30d158")
-        self._t_sw_d = TrialSwitch(True, glass_knob=True)
-        row_a = hbox(Label("A 基准", 12, level=2), None, self._t_sw_a, spacing=8)
-        row_b = hbox(Label("B 拉宽", 12, level=2), None, self._t_sw_b, spacing=8)
-        row_c = hbox(Label("C 收小", 12, level=2), None, self._t_sw_c, spacing=8)
-        row_d = hbox(Label("D 玻璃拨钮", 12, level=2), None, self._t_sw_d, spacing=8)
-
-        self._t_slider = TrialSlider(0.55)
-        self._t_val = Label("55%", 11.5, level=3, num=True)
-        self._t_slider.moved.connect(self._on_trial_slider)
-        sl_row = hbox(Label("透明度", 12), (self._t_slider, 1), self._t_val, spacing=8)
-
-        self._t_seg = TrialSegmented(["关", "轻", "中", "重", "极重"])
-        self._t_seg.set_index(2, animate=False)
-        self._t_seg.setMinimumWidth(0)
-
-        btns = hbox(TrialButton("应用这张", TrialButton.FILLED),
-                    TrialButton("重置", TrialButton.SECONDARY), None, spacing=8)
-
-        return self._wrap(Label("液态玻璃试片", 12, level=2), hint,
-                          Label("开关", 12, level=2), row_a, row_b, row_c, row_d,
-                          Label("滑块", 12, level=2), sl_row,
-                          Label("分段", 12, level=2), self._t_seg,
-                          Label("按钮", 12, level=2), btns, None)
-
-    def _on_trial_slider(self, v: float):
-        self._t_val.setText(f"{round(v * 100)}%")
 
     def _refresh_dev_info(self):
         try:
@@ -3038,110 +2860,170 @@ class SettingsPanel(QtWidgets.QWidget):
         for key, row in getattr(self, "category_rows", {}).items():
             row.set_active(key == cid)
 
-    def _open_category(self, cid: str):
-        titles = {c[0]: c[1] for c in CATEGORIES}
-        ids = [c[0] for c in CATEGORIES]
-        idx = ids.index(cid) + 1
-        self._sub = None
-        self._current = cid
-        self.title.setText(titles[cid])
-        self.back_btn.setVisible(False)
-        self._set_active_category(cid)
-        self._slide_to(idx, 1)
-        if cid == "mount":
-            self._refresh_mount_toggles()
-        if cid == "update" and not getattr(self, "_update_checked", False):
-            QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+    # ---------- T02 统一路由 / 导航 / 滚动位置 ----------
+    def _dev_visible(self) -> bool:
+        try:
+            return bool(self.cb.get("get_dev_enabled", lambda: False)())
+        except Exception:  # noqa: BLE001
+            return False
 
+    def resolve_route(self, route):
+        """旧路由在分发前统一转换 + 页面可见性回落。
+
+        返回 (canonical_route, anchor, show_back)；无法识别时返回 (None, None, False)。
+        """
+        raw = str(route or "").strip()
+        if not raw:
+            return None, None, False
+        key = raw.replace("/", ":")
+        if key.startswith("#"):
+            key = key[1:]
+        # 旧格式 mount:func:clock / behavior:ball:func:clock 等统一成 func:clock
+        if ":func:" in key and not key.startswith("func:"):
+            key = "func:" + key.split(":func:", 1)[1]
+        if key.startswith("mount:"):
+            rest = key.split(":", 1)[1]
+            if rest.startswith("func:"):
+                key = rest
+            elif rest in FUNC_NAMES:
+                key = "func:" + rest
+            else:
+                key = "mount"
+        if key.startswith("func:"):
+            fid = key[5:].strip()
+            if fid in FUNC_NAMES:
+                return "ball", f"func:{fid}", False
+            return "ball", None, False
+        if key in ("test", "dev:test"):
+            if self._dev_visible():
+                return "dev", None, False
+            return "system", None, False
+        target, anchor = key, None
+        if key in LEGACY_ROUTE_MAP:
+            target, anchor = LEGACY_ROUTE_MAP[key]
+        elif key not in ALL_PAGE_IDS:
+            return None, None, False
+        if (target == DEV_CATEGORY_ID or target.startswith(DEV_CATEGORY_ID + ":")) and not self._dev_visible():
+            target, anchor = "system", None
+        if target not in ALL_PAGE_IDS:
+            return None, None, False
+        return target, anchor, target in SUBPAGE_IDS
+
+    def _save_current_scroll(self) -> None:
+        r = getattr(self, "_route", None)
+        sc = getattr(self, "_page_scrolls", {}).get(r)
+        if sc is None:
+            return
+        try:
+            self._scroll_positions[r] = int(sc.verticalScrollBar().value())
+        except RuntimeError:
+            pass
+
+    def _resolve_anchor_widget(self, anchor):
+        if not anchor:
+            return None
+        w = self._anchor_widgets.get(anchor)
+        if w is not None:
+            return w
+        if str(anchor).startswith("func:"):
+            fid = str(anchor).split(":", 1)[1]
+            rows = getattr(self, "_ball_row_widgets", {}) or {}
+            return rows.get(fid) or rows.get("add:" + fid)
+        return None
+
+    def _restore_scroll_or_anchor(self, route: str, anchor) -> None:
+        if getattr(self, "_route", None) != route:
+            return
+        sc = self._page_scrolls.get(route)
+        if sc is None:
+            return
+        try:
+            bar = sc.verticalScrollBar()
+        except RuntimeError:
+            return
+        w = self._resolve_anchor_widget(anchor) if anchor else None
+        if w is not None:
+            try:
+                sc.ensureWidgetVisible(w, 0, 24)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            val = int(self._scroll_positions.get(route, 0) or 0)
+            bar.setValue(max(bar.minimum(), min(bar.maximum(), val)))
+        except RuntimeError:
+            pass
+
+    def open_route(self, route: str, direction: int | None = None, anchor: str | None = None):
+        """统一页面分发：旧路由转换、可见性回落、标题/返回/高亮/滚动位置。所有入口最终都经此方法。"""
+        target, resolved_anchor, show_back = self.resolve_route(route)
+        if target is None:
+            return False
+        if anchor is None:
+            anchor = resolved_anchor
+        self._save_current_scroll()
+        top = target.split(":", 1)[0]
+        dir_ = 1 if direction is None else int(direction)
+        self._route = target
+        self._current = top
+        self._sub = target.split(":", 1)[1] if ":" in target else None
+        self._pending_anchor = anchor
+        self._set_active_category(top)
+        meta = self.page_registry.get(target, {})
+        self.title.setText(str(meta.get("title") or target))
+        self.back_btn.setVisible(bool(show_back))
+        idx = self._page_stack_idx.get(target)
+        if idx is None:
+            return False
+        self._slide_to(idx, dir_)
+        QtCore.QTimer.singleShot(0, lambda t=target, a=anchor: self._restore_scroll_or_anchor(t, a))
+        if target == "system:update":
+            # UPDATE_INSTALL: 每次进入更新页都重新核对已下载的安装包，可再次提示安装
+            self._update_prompt_shown = False
+            if not getattr(self, "_update_checked", False):
+                QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+            elif getattr(self, "_update_release", None) is not None and not self._update_downloading:
+                QtCore.QTimer.singleShot(120, self._apply_update_state_after_check)
+        return True
+
+    def _open_category(self, cid: str):
+        return self.open_route(cid, direction=1)
+
+    # 旧入口方法保留为路由包装（外部/测试/旧深链接统一经 resolve_route 转换）
     def _open_island_settings(self):
-        """ISLAND_SETTINGS_SUBPAGE: 外观 → 灵动岛 子页。"""
-        self._sub = "island"
-        self._current = "appearance"
-        self.title.setText("灵动岛")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._island_settings_idx, 1)
+        return self.open_route("appearance:island")
 
     def _open_button_settings(self):
-        """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器）子页。"""
-        self._sub = "button"
-        self._current = "appearance"
-        self.title.setText("按钮")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._button_idx, 1)
+        return self.open_route("appearance:button")
 
     def _open_capsule_settings(self):
-        """CONTAINER_CAPSULE_SUBPAGE: 外观 → 胶囊（中等容器）子页。"""
-        self._sub = "capsule"
-        self._current = "appearance"
-        self.title.setText("胶囊")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._capsule_idx, 1)
+        return self.open_route("appearance:capsule")
 
     def _open_card_settings(self):
-        """CARD_SETTINGS_SUBPAGE: 外观 → 卡片 子页。"""
-        self._sub = "card"
-        self._current = "appearance"
-        self.title.setText("卡片")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._card_idx, 1)
+        return self.open_route("appearance:card")
 
     def _open_appearance_pages(self):
-        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页。"""
-        self._sub = "page"
-        self._current = "appearance"
-        self.title.setText("页面")
-        self.back_btn.setVisible(True)
-        self._slide_to(self._ap_page_idx, 1)
+        return self.open_route("appearance:page")
+
+    def _open_ball_settings(self):
+        return self.open_route("ball")
+
+    def _open_func_settings(self, fid: str):
+        return self.open_route(f"func:{fid}")
+
+    def _open_clock_settings(self):
+        return self.open_route("func:clock")
 
     def _go_root(self):
-        if self._sub in ("island", "card", "page", "button", "capsule"):
-            self._sub = None
-            self._current = "appearance"
-            self.title.setText("外观")
-            self.back_btn.setVisible(False)
-            self._set_active_category("appearance")
-            ids = [c[0] for c in CATEGORIES]
-            self._slide_to(ids.index("appearance") + 1, -1)
+        route = getattr(self, "_route", None)
+        if route and ":" in route:
+            parent = route.split(":", 1)[0]
+            return self.open_route(parent, direction=-1)
+        if self._current is None and route is None:
             return
-        if self._sub in ("update", "report"):
-            self._sub = None
-            self._current = "system"
-            self.title.setText("系统")
-            self.back_btn.setVisible(False)
-            self._set_active_category("system")
-            ids = [c[0] for c in CATEGORIES]
-            self._slide_to(ids.index("system") + 1, -1)
-            return
-        if self._sub == "test":
-            self._sub = None
-            self._current = "dev"
-            self.title.setText("开发者")
-            self.back_btn.setVisible(False)
-            self._set_active_category("dev")
-            ids = [c[0] for c in CATEGORIES]
-            self._slide_to(ids.index("dev") + 1, -1)
-            return
-        if self._sub == "ball":
-            self._sub = None
-            self._current = "behavior"
-            self.title.setText("行为")
-            self.back_btn.setVisible(False)
-            self._set_active_category("behavior")
-            ids = [c[0] for c in CATEGORIES]
-            self._slide_to(ids.index("behavior") + 1, -1)
-            return
-        if isinstance(self._sub, str) and self._sub.startswith("func:"):
-            self._sub = None
-            self._current = "mount"
-            self.title.setText("功能挂载")
-            self.back_btn.setVisible(False)
-            self._set_active_category("mount")
-            ids = [c[0] for c in CATEGORIES]
-            self._refresh_mount_toggles()
-            self._slide_to(ids.index("mount") + 1, -1)
-            return
-        if self._current is None:
-            return
+        self._save_current_scroll()
+        self._route = None
+        self._sub = None
         self._current = None
         self.title.setText("设置")
         self.back_btn.setVisible(False)
