@@ -6,7 +6,7 @@ import re
 
 APP_NAME = "灵动小鲸"
 APP_NAME_EN = "Whisland"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 BUILD_DATE = "2026-12-26"
 AUTHOR = "Dallas52020"
 REPO_URL = "https://github.com/Dallas52020/wisland"
@@ -14,9 +14,17 @@ UPSTREAM_URL = "https://github.com/AsamiAkito/wisland"
 
 RELEASES = [
     {
-        "version": "v1.9.0",
+        "version": "v1.9.1",
         "date": "2026-12-26",
         "current": True,
+        "notes": [
+            "新用户默认设置采用预设 JSON（whisland-preset-v1.9.0-20261226.json）：首次启动生成的 config.json 与「恢复默认设置」直接使用该预设，已有用户的配置保留不变",
+            "运行环境未变化，仅发布软件本体安装程序与软件本体压缩包；完整安装包继续沿用 v1.9.0 运行环境基线",
+        ],
+    },
+    {
+        "version": "v1.9.0",
+        "date": "2026-12-26",
         "notes": [
             "全新大卡片布局：天气、股票、用量、消息、任务清单、翻译、音乐与剪贴板统一采用 12×12 大卡片与左侧 6×2 胶囊选择列，卡片圆角与音乐播放卡对齐",
             "任务清单升级：大卡片预览各分类清单，点击弹出 360×520 纵向清单窗口，可拖动、可钉到桌面，窗口内添加 / 勾选 / 删除任务实时同步",
