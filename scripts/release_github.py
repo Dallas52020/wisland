@@ -13,6 +13,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -180,8 +181,8 @@ def main() -> int:
     if need_full:
         notes = ("灵动小鲸（Whisland）完整安装包：软件本体 + 运行环境 + models/ 目录，解压后双击「启动小鲸.bat」即可使用（推荐新用户）。\n\n"
                  "### 本版本下载包说明（请勿混淆）\n"
-                 f"- **完整安装包**（本附件，约 240 MB）：`{full_zip.name}`，包含软件本体、`runtime/`（便携 Python 3.12.10 64 位与全部依赖）与 `models/`。\n"
-                 f"- **软件本体包**（约 50 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
+                 f"- **完整安装包**（本附件，约 270 MB）：`{full_zip.name}`，包含软件本体、`runtime/`（便携 Python 3.12.10 64 位与全部依赖）与 `models/`。\n"
+                 f"- **软件本体包**（约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
                  "- **运行环境**：完整安装包已内置，无需另装；只下载软件本体包时，需要已有兼容的 `runtime/`，或自行安装 Python 3.12（64 位，最低 3.10）并运行 `setup.bat` 创建 `.venv`、安装 `requirements.txt`，详见 README「下载 / 运行环境」章节。\n\n"
                  f"- 版本日期：{args.date}\n- 源码：main 分支\n- 发布类型：软件 + 完整运行环境\n"
                  "- 首次运行：自动生成 `config.json` 与 `data/`；实时字幕日语识别模型首次使用时自动下载（约 630 MB）\n")
@@ -189,7 +190,7 @@ def main() -> int:
         base_url = f"https://github.com/{REPO}/releases/tag/{base_release}"
         notes = ("灵动小鲸（Whisland）软件本体包（不含运行环境）。\n\n"
                  "### 本版本下载包说明（请勿混淆）\n"
-                 f"- **软件本体包**（本附件，约 50 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
+                 f"- **软件本体包**（本附件，约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
                  f"- **完整安装包**：本版本运行环境未变化，请使用运行环境基线 {base_release} 的 `{base_asset}`（{base_url}），其中已含软件本体 + `runtime/` + `models/`。\n"
                  "- **运行环境**：完整安装包已内置；已有安装的用户退出小鲸后，将软件本体包内容覆盖到原目录（保留 `config.json`、`data/`、`runtime/`、`models/`）即可；全新用户请下载上述完整安装包，或自行安装 Python 3.12（64 位，最低 3.10）后运行 `setup.bat`。\n\n"
                  f"- 版本日期：{args.date}\n- 源码：main 分支\n- 发布类型：仅软件更新（运行环境未变化，复用基线）\n"
@@ -199,14 +200,27 @@ def main() -> int:
         notes += f"- 更新：{args.message}\n"
 
     title = args.title or f"Whisland {args.date} {'完整版' if need_full else '更新版'}"
+    # RELEASE_DRAFT_FIRST: 先创建 draft Release，附件上传成功后再设为 latest，
+    # 避免完整包（约 270MB）上传超时后留下缺少附件的「最新版」。
     cmd = ["gh", "release", "create", tag, "--repo", REPO, "--title", title,
-           "--notes", notes, "--latest"]
-    if not args.skip_zip:
-        cmd.append(str(software_zip))
-        if need_full:
-            cmd.append(str(full_zip))
-        cmd.append(str(MANIFEST))
+           "--notes", notes, "--draft"]
     run(cmd)
+    upload = ["gh", "release", "upload", tag, "--repo", REPO, "--clobber"]
+    if not args.skip_zip:
+        upload.append(str(software_zip))
+        if need_full:
+            upload.append(str(full_zip))
+    upload.append(str(MANIFEST))
+    for attempt in range(1, 4):
+        try:
+            run(upload)
+            break
+        except subprocess.CalledProcessError:
+            if attempt >= 3:
+                raise
+            print(f"上传失败，5 秒后重试（{attempt}/3）…", flush=True)
+            time.sleep(5)
+    run(["gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest"])
     print(f"RELEASE OK: https://github.com/{REPO}/releases/tag/{tag}")
     return 0
 
