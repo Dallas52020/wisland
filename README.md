@@ -16,16 +16,18 @@
 | 类别 | 文件名（以最新版为例） | 是否包含运行环境 | 适用对象 |
 | --- | --- | --- | --- |
 | **1. 完整安装包** | `Whisland_v1.9.0_20261226.zip`（约 270 MB） | ✅ 软件本体 + `runtime/`（便携 Python 3.12.10 64 位与全部依赖）+ `models/` | 第一次使用的新用户；电脑上没有 Python 的用户（推荐） |
-| **2. 软件本体包** | `Whisland_v1.9.0_20261226_software.zip`（约 35 MB） | ❌ 不含 `runtime/` 与 `models/`，仅含软件程序、资源文件、字体与必要配置示例 | 已经装过旧版/已有兼容运行环境的用户覆盖更新，或准备自己安装 Python 的用户 |
-| **3. 运行环境** | 不单独提供压缩包 | — | 完整安装包已内置；只下载软件本体包的用户需要准备运行环境，见下方「运行环境」 |
+| **2a. 软件本体安装程序** | `Whisland-v1.9.0-windows-x64-software-setup.exe`（约 33 MB） | ❌ 不含 `runtime/` 与 `models/` | 已有兼容运行环境（覆盖升级），或准备自己安装 Python 的用户；双击 exe 自动安装，推荐 |
+| **2b. 软件本体压缩包** | `Whisland_v1.9.0_20261226_software.zip`（约 35 MB） | ❌ 不含 `runtime/` 与 `models/`，仅含软件程序、资源文件、字体与必要配置示例 | 需要手动解压 / 绿色覆盖升级，或与其他文件合并目录的用户 |
+| **3. 运行环境** | 不单独提供压缩包 | — | 完整安装包已内置；只使用软件本体安装程序或压缩包的用户需要准备运行环境，见下方「运行环境」 |
 
 **直接下载链接：**
 
 - 完整安装包（推荐新用户）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226.zip>
-- 软件本体包（不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226_software.zip>
+- 软件本体安装程序（双击 exe 自动安装，不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland-v1.9.0-windows-x64-software-setup.exe>
+- 软件本体压缩包（不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226_software.zip>
 - 全部版本与历史附件：<https://github.com/Dallas52020/wisland/releases>
 
-> ⚠️ `*_software.zip` 不能单独启动：它里面没有 `runtime\pythonw.exe`，直接双击 `启动小鲸.bat` 会失败。新用户请下载「完整安装包」；已有运行环境的用户请参考下方「方式二：软件本体包」。
+> ⚠️ 软件本体（安装程序或 `*_software.zip`）都不含运行环境：里面没有 `runtime\pythonw.exe`，直接双击 `启动小鲸.bat` 会失败。新用户请下载「完整安装包」；已有运行环境的用户请参考下方「方式二」。
 
 ### 运行环境（软件本体包含什么、需要什么）
 
@@ -48,12 +50,21 @@
 4. 首次运行会自动生成 `config.json` 与 `data/`，无需其他配置。
 5. 可选：创建桌面与开始菜单快捷方式，在解压目录运行 `.\runtime\python.exe scripts\install_shortcuts.py`；开机自启：右键灵动岛 →「开机自启」。
 
-### 方式二：软件本体包（仅程序与资源，不含运行环境）
+### 方式二：软件本体安装程序 / 软件本体包（仅程序与资源，不含运行环境）
 
-仅适合**已有兼容运行环境**的用户或开发者：
+仅适合**已有兼容运行环境**的用户或开发者；软件本体本身不包含运行环境，仍需按下方「运行环境」准备好 `runtime/` 或 `.venv`。
+
+**A. 软件本体安装程序（推荐，双击 exe 自动安装）**
+
+1. 下载 `Whisland-v1.9.0-windows-x64-software-setup.exe` 并双击运行，按向导安装（默认目录 `%LOCALAPPDATA%\Programs\Wisland`，需要管理员权限时仅在安装到受保护目录时才会请求；普通用户目录安装无需管理员权限）。
+2. 安装程序会把软件本体文件放入安装目录，并创建开始菜单 / 桌面快捷方式「灵动小鲸」；快捷方式通过 `wisland.vbs` 启动：如果安装目录或已有旧版目录里有 `runtime/`，会自动使用内置 Python；否则使用 `.venv`；两者都没有时会弹窗引导运行 `setup.bat`。
+3. 升级旧版时直接运行新版安装程序覆盖安装即可，`config.json`、`data/`、`runtime/`、`models/` 不会被覆盖或删除。
+4. 卸载：Windows「设置 → 应用 → 已安装的应用」中的「灵动小鲸」，或开始菜单「卸载 灵动小鲸」。卸载只删除安装的程序文件，保留 `config.json`、`data/`、`models/`。
+
+**B. 软件本体压缩包（手动解压 / 覆盖）**
 
 1. **已有旧版/完整包**：先从托盘右键退出小鲸，把 `Whisland_v1.9.0_20261226_software.zip` 解压后，将里面的文件覆盖到原程序目录（保留 `config.json`、`data/`、`runtime/`、`models/`），再双击 `启动小鲸.bat`。
-2. **全新自己搭环境**：安装 Python 3.12（64 位，勾选 Add python.exe to PATH）→ 解压软件本体包 → 双击 `setup.bat` 等待创建 `.venv` 并安装依赖 → 双击 `wisland.vbs` 启动。注意此方式请用 `wisland.vbs` 启动（它调用 `.venv`）；`启动小鲸.bat` 需要 `runtime/` 目录，只在完整安装包或已有运行环境时可用。
+2. **全新自己搭环境**：安装 Python 3.12（64 位，勾选 Add python.exe to PATH）→ 解压软件本体压缩包 → 双击 `setup.bat` 等待创建 `.venv` 并安装依赖 → 双击 `wisland.vbs` 启动。`启动小鲸.bat` 需要 `runtime/` 目录，只在完整安装包或已有运行环境时可用。
 3. 首次运行配置要求与完整安装包相同：自动生成 `config.json` 和 `data/`，API Key 等按需在配置中填写。
 
 ### 包内目录结构
@@ -80,8 +91,9 @@ Wisland_v1.9.0_20261226/
 ```
 
 - **完整安装包** = 上表全部内容（含 `runtime/`、`models/`）。
-- **软件本体包** = 上表去掉 `runtime/`、`models/` 的全部内容。
-- `config.json` 与 `data/` 不在任何下载包中，首次运行自动创建，升级覆盖时不会丢失。
+- **软件本体安装程序 / 软件本体压缩包** = 上表去掉 `runtime/`、`models/` 的全部内容（安装程序默认装到 `%LOCALAPPDATA%\Programs\Wisland`）。
+- `config.json` 与 `data/` 不在任何下载包中，首次运行自动创建；安装程序与覆盖升级都会保留它们。
+- `wisland.vbs` 启动顺序：目录中存在 `runtime\pythonw.exe` 时优先使用内置便携 Python（完整安装包 / 已装过运行环境的用户）；否则使用 `.venv`；都没有时引导运行 `setup.bat`。
 
 ### 卸载
 

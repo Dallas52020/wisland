@@ -11,6 +11,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -23,9 +24,10 @@ RELEASES_DIR = ROOT.parent / "07-发布版本"
 MANIFEST = ROOT / "runtime_manifest.json"
 RUNTIME_DIRS = ("runtime", "models")
 RUNTIME_FILES = ("requirements.txt",)
-BASE_EXCLUDE_DIRS = {"__pycache__", "data", ".venv", ".git", "scratch"}
+BASE_EXCLUDE_DIRS = {"__pycache__", "data", ".venv", ".git", "scratch", "tests"}
 SOFTWARE_EXCLUDE_DIRS = BASE_EXCLUDE_DIRS | {"runtime", "models"}
-EXCLUDE_FILES = {"wisland.lock", "wisland.log", "config.json", "config.backup.json"}
+EXCLUDE_FILES = {"wisland.lock", "wisland.log", "config.json", "config.backup.json",
+                 "AGENTS.md", "CHANGELOG.md", "HANDOFF.md", "ISSUES.md"}
 
 
 def run(cmd: list[str]) -> None:
@@ -109,6 +111,27 @@ def save_manifest(data: dict) -> None:
     MANIFEST.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def app_version() -> str:
+    """从 wisland/core/version.py 读取三段式版本号，用于软件本体安装程序文件名。"""
+    text = (ROOT / "wisland" / "core" / "version.py").read_text(encoding="utf-8")
+    m = re.search(r'^VERSION\s*=\s*"([0-9.]+)"', text, re.M)
+    return m.group(1) if m else "0.0.0"
+
+
+def find_iscc(explicit: str | None) -> Path | None:
+    if explicit:
+        path = Path(explicit)
+        return path if path.is_file() else None
+    for cand in (Path(r"D:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+                 Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+                 Path(r"C:\Program Files\Inno Setup 6\ISCC.exe")):
+        if cand.is_file():
+            return cand
+    import shutil
+    found = shutil.which("ISCC.exe") or shutil.which("iscc")
+    return Path(found) if found else None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", default=datetime.date.today().isoformat(), help="版本日期，默认今天")
@@ -120,6 +143,8 @@ def main() -> int:
     parser.add_argument("--full", action="store_true", help="强制构建并上传完整运行包")
     parser.add_argument("--software-only", action="store_true", help="仅上传软件包（要求运行环境未变化）")
     parser.add_argument("--dry-run", action="store_true", help="只显示将采用的发布方式，不构建或上传")
+    parser.add_argument("--iscc", default=None, help="Inno Setup 6 的 ISCC.exe 路径（默认自动查找）")
+    parser.add_argument("--no-installer", action="store_true", help="不构建 / 上传软件本体安装程序 exe")
     args = parser.parse_args()
     if args.full and args.software_only:
         parser.error("--full 与 --software-only 不能同时使用")
@@ -169,6 +194,16 @@ def main() -> int:
         if need_full:
             build_zip(args.date, args.label, "full")
 
+    ver = app_version()
+    installer_exe = RELEASES_DIR / f"Whisland-{ver}-windows-x64-software-setup.exe"
+    if not args.skip_zip and not args.no_installer:
+        iscc = find_iscc(args.iscc)
+        if iscc is None:
+            print("未找到 Inno Setup 6（ISCC.exe），跳过软件本体安装程序 exe 构建；可用 --iscc 指定。", flush=True)
+        else:
+            run([sys.executable, "-B", str(ROOT / "packaging" / "build_software_installer.py"),
+                 "--version", ver, "--iscc", str(iscc), "--output", str(RELEASES_DIR)])
+
     run(["git", "add", "-A"])
     diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
     if diff.returncode != 0:
@@ -182,15 +217,17 @@ def main() -> int:
         notes = ("灵动小鲸（Whisland）完整安装包：软件本体 + 运行环境 + models/ 目录，解压后双击「启动小鲸.bat」即可使用（推荐新用户）。\n\n"
                  "### 本版本下载包说明（请勿混淆）\n"
                  f"- **完整安装包**（本附件，约 270 MB）：`{full_zip.name}`，包含软件本体、`runtime/`（便携 Python 3.12.10 64 位与全部依赖）与 `models/`。\n"
-                 f"- **软件本体包**（约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
-                 "- **运行环境**：完整安装包已内置，无需另装；只下载软件本体包时，需要已有兼容的 `runtime/`，或自行安装 Python 3.12（64 位，最低 3.10）并运行 `setup.bat` 创建 `.venv`、安装 `requirements.txt`，详见 README「下载 / 运行环境」章节。\n\n"
+                 f"- **软件本体安装程序**（约 33 MB）：`Whisland-{app_version()}-windows-x64-software-setup.exe`，双击即可安装软件本体（**不包含** `runtime/` 与 `models/`）；安装到 `%LOCALAPPDATA%\\Programs\\Wisland`，快捷方式通过 `wisland.vbs` 启动（已有 runtime 优先使用，否则使用 `.venv` / 引导 `setup.bat`）。\n"
+                 f"- **软件本体压缩包**（约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`，用于手动解压 / 覆盖升级。\n"
+                 "- **运行环境**：完整安装包已内置，无需另装；使用软件本体安装程序或压缩包时，需要已有兼容的 `runtime/`，或自行安装 Python 3.12（64 位，最低 3.10）并运行 `setup.bat` 创建 `.venv`、安装 `requirements.txt`，详见 README「下载 / 运行环境」章节。\n\n"
                  f"- 版本日期：{args.date}\n- 源码：main 分支\n- 发布类型：软件 + 完整运行环境\n"
                  "- 首次运行：自动生成 `config.json` 与 `data/`；实时字幕日语识别模型首次使用时自动下载（约 630 MB）\n")
     else:
         base_url = f"https://github.com/{REPO}/releases/tag/{base_release}"
         notes = ("灵动小鲸（Whisland）软件本体包（不含运行环境）。\n\n"
                  "### 本版本下载包说明（请勿混淆）\n"
-                 f"- **软件本体包**（本附件，约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
+                 f"- **软件本体安装程序**（约 33 MB）：`Whisland-{app_version()}-windows-x64-software-setup.exe`，双击即可安装软件本体（**不包含** `runtime/` 与 `models/`）；安装到 `%LOCALAPPDATA%\\Programs\\Wisland`，已有 runtime 时快捷方式自动使用内置 Python，否则使用 `.venv` / 引导 `setup.bat`。\n"
+                 f"- **软件本体压缩包**（本附件，约 35 MB）：`{software_zip.name}`，仅包含软件程序、资源文件与配置示例，**不包含** `runtime/` 与 `models/`。\n"
                  f"- **完整安装包**：本版本运行环境未变化，请使用运行环境基线 {base_release} 的 `{base_asset}`（{base_url}），其中已含软件本体 + `runtime/` + `models/`。\n"
                  "- **运行环境**：完整安装包已内置；已有安装的用户退出小鲸后，将软件本体包内容覆盖到原目录（保留 `config.json`、`data/`、`runtime/`、`models/`）即可；全新用户请下载上述完整安装包，或自行安装 Python 3.12（64 位，最低 3.10）后运行 `setup.bat`。\n\n"
                  f"- 版本日期：{args.date}\n- 源码：main 分支\n- 发布类型：仅软件更新（运行环境未变化，复用基线）\n"
@@ -208,6 +245,8 @@ def main() -> int:
     upload = ["gh", "release", "upload", tag, "--repo", REPO, "--clobber"]
     if not args.skip_zip:
         upload.append(str(software_zip))
+        if installer_exe.is_file():
+            upload.append(str(installer_exe))
         if need_full:
             upload.append(str(full_zip))
     upload.append(str(MANIFEST))
