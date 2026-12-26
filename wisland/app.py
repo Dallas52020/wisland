@@ -697,6 +697,22 @@ def main():
             QtWidgets.QApplication.instance().quit()
         QtCore.QTimer.singleShot(180, _do)
 
+    def install_update(installer_path: str, tag: str = ""):
+        """UPDATE_INSTALL: 启动后台安装助手（等待本进程退出后静默覆盖安装并重启新版本），随后退出应用。"""
+        try:
+            from .core import updater
+            ok, msg = updater.launch_installer(installer_path, tag=tag)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            ok, msg = False, f"无法启动安装程序：{e}"
+        if ok:
+            def _quit_for_update():
+                app_inst = QtWidgets.QApplication.instance()
+                if app_inst is not None:
+                    app_inst.quit()
+            QtCore.QTimer.singleShot(450, _quit_for_update)
+        return ok, msg
+
     reset_dialog_ref = [None]
 
     def reset_config():
@@ -794,6 +810,7 @@ def main():
         "get_debug_info": lambda: debug_info(),
         "open_log": lambda: os.startfile(str(DATA_DIR / "wisland.log")),
         "restart": restart_app,
+        "install_update": install_update,
         "get_grid_on": lambda: bool(cfg.get("dev.grid_on", False)),
         "get_pet_border": lambda: bool(cfg.get("dev.pet_border", True)),
         "pet_border": lambda on: (cfg.set("dev.pet_border", bool(on)),

@@ -51,6 +51,17 @@ class ConfirmDialog(QtWidgets.QWidget):
                             hbox(None, self.cancel_btn, 10, self.ok_btn, spacing=0),
                             spacing=8, margins=(26, 22, 26, 20)))
         self._restyle()
+        self._fit_message()
+
+    def _fit_message(self):
+        """CONFIRM_WRAP_HEIGHT: 自动换行长消息按当前宽度补足高度，避免文字被截断。"""
+        try:
+            inner = max(120, self.width() - 52)
+            need = self.msg_label.heightForWidth(inner)
+            if need > 0:
+                self.msg_label.setMinimumHeight(need + 2)
+        except Exception:  # noqa: BLE001
+            pass
         self.adjustSize()
 
     def _restyle(self):
@@ -62,7 +73,7 @@ class ConfirmDialog(QtWidgets.QWidget):
 
     def show_centered(self):
         """居中显示在锚点窗口上方（无锚点或不可见时居中于主屏）。"""
-        self.adjustSize()
+        self._fit_message()
         av = None
         scr = None
         if self._anchor is not None:

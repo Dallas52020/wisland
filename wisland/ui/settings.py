@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
+from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -121,8 +123,15 @@ def _fetch_latest_release_atom() -> dict:
     text = _re.sub(r"<[^>]+>", "", _html.unescape(content))
     text = _re.sub(r"\r\n?", "\n", text)
     text = _re.sub(r"\n{3,}", "\n\n", text).strip()
+    assets = []
+    if tag:
+        try:
+            from ..core.updater import fetch_expanded_assets
+            assets = fetch_expanded_assets(tag)
+        except Exception:  # noqa: BLE001
+            assets = []
     return {"tag_name": tag, "name": title or tag, "published_at": updated,
-            "body": text, "html_url": link, "assets": [], "_source": "atom"}
+            "body": text, "html_url": link, "assets": assets, "_source": "atom"}
 
 
 THEME_SHORT = {"auto": "自动", "black": "纯黑", "dark": "深色", "light": "浅色",
@@ -928,6 +937,37 @@ class _Para(QtWidgets.QLabel):
             self.setStyleSheet(f"color:{theme.qss_color(self._level_color())};")
         except RuntimeError:
             pass
+
+
+class _ProgressBar(QtWidgets.QWidget, Themed):
+    """UPDATE_PROGRESS: 更新包下载进度条（圆角细条，跟随主题）。"""
+
+    def __init__(self, parent=None, height: int = 10):
+        super().__init__(parent)
+        self.value = 0.0
+        self.setFixedHeight(height)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self._hook_theme()
+
+    def set_value(self, v: float):
+        v = max(0.0, min(1.0, float(v)))
+        if abs(v - self.value) > 1e-4:
+            self.value = v
+            self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        r = QtCore.QRectF(self.rect())
+        rad = r.height() / 2.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.fill())
+        p.drawRoundedRect(r, rad, rad)
+        if self.value > 0.0:
+            w = max(r.height(), r.width() * self.value)
+            fr = QtCore.QRectF(r.x(), r.y(), min(r.width(), w), r.height())
+            p.setBrush(theme.accent)
+            p.drawRoundedRect(fr, rad, rad)
 
 
 class Toggle(QtWidgets.QWidget, Themed):
@@ -2132,8 +2172,12 @@ class SettingsPanel(QtWidgets.QWidget):
         self.title.setText("软件更新")
         self.back_btn.setVisible(True)
         self._slide_to(self._update_idx, 1)
+        # UPDATE_INSTALL: 每次进入更新页都重新核对已下载的安装包，可再次提示安装
+        self._update_prompt_shown = False
         if not getattr(self, "_update_checked", False):
             QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+        elif getattr(self, "_update_release", None) is not None and not self._update_downloading:
+            QtCore.QTimer.singleShot(120, self._apply_update_state_after_check)
 
     # ---------- 报告问题 ----------
     def _open_report_settings(self):
@@ -2347,17 +2391,52 @@ class SettingsPanel(QtWidgets.QWidget):
         return self._scroll_wrap(self._wrap(*blocks))
 
     def _page_update(self):
-        """UPDATE_PAGE: 软件更新——检查 GitHub Releases 最新版本、查看说明并打开发布页。"""
+        """UPDATE_PAGE: 软件更新——检查 GitHub Releases、后台下载安装包、校验并启动覆盖安装。"""
         from ..core.version import VERSION, BUILD_DATE, REPO_URL
         self._update_url = None
         self._update_busy = False
         self._update_checked = False
+        # UPDATE_INSTALL: 下载 / 安装状态
+        self._update_release = None
+        self._update_tag = ""
+        self._update_asset = None
+        self._update_newer = False
+        self._update_downloading = False
+        self._update_cancel = None
+        self._update_state = {}
+        self._update_prompt_shown = False
+        self._update_force_next = False
+        self._update_dialog = None
         self.update_current_big = Label(f"v{VERSION} · {BUILD_DATE}", 17, W.DemiBold)
         self.update_status = Label("尚未检查更新", 12.5, level=2)
+        self.update_progress = _ProgressBar()
+        self.update_progress.setVisible(False)
+        self.update_progress_text = Label("", 11.5, level=2)
+        self.update_progress_text.setVisible(False)
         self.update_btn = PillButton("检查更新", G.REFRESH, height=32, primary=True, glass=True)
         self.update_btn.clicked.connect(lambda: self._check_update(False))
         self.update_page_btn = PillButton("打开发布页", G.OPEN, height=32, glass=True)
         self.update_page_btn.clicked.connect(self._open_release_page)
+        self.update_now_btn = PillButton("立即更新", G.DOWN, height=32, primary=True, glass=True)
+        self.update_now_btn.clicked.connect(lambda: self._start_update_download())
+        self.update_cancel_btn = PillButton("取消下载", G.CLOSE, height=32, glass=True)
+        self.update_cancel_btn.clicked.connect(self._cancel_update_download)
+        self.update_retry_btn = PillButton("重试下载", G.REFRESH, height=32, glass=True)
+        self.update_retry_btn.clicked.connect(lambda: self._start_update_download())
+        self.update_install_btn = PillButton("立即安装", G.CHECK, height=32, primary=True, glass=True)
+        self.update_install_btn.clicked.connect(self._install_clicked)
+        self.update_later_btn = PillButton("稍后安装", height=32, glass=True)
+        self.update_later_btn.clicked.connect(self._on_install_later)
+        for b in (self.update_now_btn, self.update_cancel_btn, self.update_retry_btn,
+                  self.update_install_btn, self.update_later_btn):
+            b.setVisible(False)
+        self.update_actions = QtWidgets.QWidget()
+        self.update_actions.setLayout(hbox(self.update_now_btn, self.update_cancel_btn, self.update_retry_btn,
+                                           self.update_install_btn, self.update_later_btn, None,
+                                           spacing=8, margins=(0, 0, 0, 0)))
+        self.update_actions.setVisible(False)
+        self.update_hint = _Para("", 11.5, 3)
+        self.update_hint.setVisible(False)
         self.update_ver = Label("—", 13, W.DemiBold)
         self.update_meta = Label("", 11, level=3)
         self.update_notes = _Para("点击「检查更新」获取最新版本信息", 11.5, 2)
@@ -2365,7 +2444,11 @@ class SettingsPanel(QtWidgets.QWidget):
             Label("当前版本", 12, level=2),
             self.update_current_big,
             self.update_status,
+            self.update_progress,
+            self.update_progress_text,
             hbox(self.update_btn, self.update_page_btn, None, spacing=8),
+            self.update_actions,
+            self.update_hint,
             8,
             Label("最新版本", 12, level=2),
             self.update_ver,
@@ -2377,8 +2460,31 @@ class SettingsPanel(QtWidgets.QWidget):
         )
         return self._scroll_wrap(page)
 
+    def _set_update_actions(self, now: bool = False, cancel: bool = False, retry: bool = False,
+                            install: bool = False, later: bool = False):
+        self.update_now_btn.setVisible(bool(now))
+        self.update_cancel_btn.setVisible(bool(cancel))
+        self.update_retry_btn.setVisible(bool(retry))
+        self.update_install_btn.setVisible(bool(install))
+        self.update_later_btn.setVisible(bool(later))
+        self.update_actions.setVisible(any((now, cancel, retry, install, later)))
+        if now:
+            self.update_now_btn.set_text("立即更新")
+
+    def _set_update_progress(self, visible: bool, value: float | None = None, text: str = ""):
+        self.update_progress.setVisible(bool(visible))
+        self.update_progress_text.setVisible(bool(visible))
+        if value is not None:
+            self.update_progress.set_value(value)
+        if text:
+            self.update_progress_text.setText(text)
+
+    def _set_update_hint(self, text: str):
+        self.update_hint.setText(text or "")
+        self.update_hint.setVisible(bool(text))
+
     def _check_update(self, auto: bool = False):
-        if self._update_busy:
+        if self._update_busy or self._update_downloading:
             return
         self._update_busy = True
         self._update_checked = True
@@ -2391,19 +2497,28 @@ class SettingsPanel(QtWidgets.QWidget):
     def _on_update_ok(self, data: dict):
         self._update_busy = False
         from ..core.version import is_newer_release
+        from ..core import updater
         tag = str(data.get("tag_name") or "").strip()
         name = str(data.get("name") or tag or "未知版本").strip()
         published = str(data.get("published_at") or "")[:10]
         body = str(data.get("body") or "").strip()
         assets = data.get("assets") or []
         self._update_url = str(data.get("html_url") or "") or "https://github.com/Dallas52020/wisland/releases/latest"
+        self._update_release = data
+        self._update_tag = tag
         newer = is_newer_release(tag)
+        self._update_newer = newer
+        self._update_asset = updater.pick_installer_asset(data) if newer else None
         if newer:
             self.update_status.setText(f"发现新版本 {tag or name}")
             self.update_status.set_color(QtGui.QColor("#ff9f0a"))
         else:
             self.update_status.setText("已是最新版本")
             self.update_status.set_color(QtGui.QColor("#30d158"))
+            self._update_state = {}
+            self._set_update_actions()
+            self._set_update_progress(False)
+            self._set_update_hint("当前已是最新版本，不会重复下载安装包。")
         self.update_ver.setText(name)
         meta = []
         if tag and tag != name:
@@ -2412,6 +2527,8 @@ class SettingsPanel(QtWidgets.QWidget):
             meta.append(f"发布于 {published}")
         if assets:
             meta.append(f"{len(assets)} 个附件")
+        if self._update_asset and int(self._update_asset.get("size") or 0) > 0:
+            meta.append(f"更新包 {updater.fmt_size(self._update_asset['size'])}")
         self.update_meta.setText(" · ".join(meta) or " ")
         if body:
             if len(body) > 1400:
@@ -2419,6 +2536,279 @@ class SettingsPanel(QtWidgets.QWidget):
             self.update_notes.setText(body)
         else:
             self.update_notes.setText("该版本没有提供更新说明，可打开发布页查看详情。")
+        if newer:
+            self._apply_update_state_after_check()
+
+    def _apply_update_state_after_check(self):
+        """检查完成后，按已保存的下载 / 安装状态恢复页面（可再次提示安装）。"""
+        from ..core import updater
+        tag = self._update_tag
+        if not self._update_asset:
+            self._update_state = {}
+            self._set_update_actions()
+            self._set_update_progress(False)
+            self._set_update_status_color(f"发现新版本 {tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）",
+                                          "#ff9f0a")
+            self._set_update_hint("可在发布页下载安装程序或完整安装包。")
+            return
+        state = updater.reconcile_state()
+        if state and str(state.get("tag") or "") == tag:
+            status = str(state.get("status") or "")
+            if status == "downloaded":
+                self._update_state = state
+                self._show_downloaded_state(state, prompt=not self._update_prompt_shown)
+                return
+            if status == "installing":
+                self._update_state = state
+                self._set_update_status_color(f"正在安装 {tag}，安装程序运行中…", "#ff9f0a")
+                self._set_update_actions()
+                self._set_update_progress(True, 1.0, "安装程序运行中；安装完成后会自动启动新版本")
+                self._set_update_hint("如长时间无反应，请查看 data/updates/install.log，或点「打开发布页」手动下载安装程序。")
+                return
+            if status == "install_failed":
+                self._show_install_failed_state(state)
+                return
+            if status in ("failed", "cancelled", "downloading"):
+                if status == "downloading":
+                    state = {**state, "status": "cancelled", "error": "上次下载被中断"}
+                self._show_retry_state(state)
+                return
+        self._update_state = {}
+        self._update_force_next = False
+        self._set_update_progress(False)
+        self._set_update_actions(now=True)
+        self._set_update_hint("点击「立即更新」将在后台下载最新版安装程序（约 34 MB），下载完成后询问是否立即安装。")
+
+    def _set_update_status_color(self, text: str, color: str | None = None):
+        self.update_status.setText(text)
+        self.update_status.set_color(QtGui.QColor(color) if color else None)
+
+    def _show_retry_state(self, state: dict):
+        from ..core import updater
+        status = str(state.get("status") or "")
+        partial = Path(str(state.get("temp_path") or ""))
+        if status == "cancelled":
+            extra = "" if not state.get("error") else f"（{state.get('error')}）"
+            pct = ""
+            try:
+                size = int(state.get("size") or 0)
+                if partial.is_file() and size > 0:
+                    pct = f"，已下载 {min(99, int(partial.stat().st_size * 100 / size))}%"
+            except OSError:
+                pct = ""
+            self._set_update_status_color(f"下载已取消{extra}{pct}，可继续下载", "#ff9f0a")
+            self._set_update_progress(False)
+            self._set_update_hint("已下载的部分保留在 data/updates，点击「继续下载」将从断点续传。")
+            self._set_update_actions(retry=True)
+            self.update_retry_btn.set_text("继续下载")
+            return
+        err = str(state.get("error") or "下载失败")
+        if not err.startswith("下载失败"):
+            err = f"下载失败：{err}"
+        self._set_update_status_color(err, "#ff6b6b")
+        self._set_update_progress(False)
+        self._set_update_hint("已保留下载记录与临时文件；点击「重试下载」支持断点续传，或点「打开发布页」手动下载。")
+        self._set_update_actions(retry=True)
+        self.update_retry_btn.set_text("重试下载")
+
+    def _show_downloaded_state(self, state: dict, prompt: bool = False):
+        from ..core import updater
+        self._update_state = state
+        self._update_force_next = False
+        size = int(state.get("size") or 0)
+        if str(state.get("status") or "") != "install_failed":
+            self._set_update_status_color(f"新版本 {state.get('tag')} 更新包已下载完成", "#30d158")
+        self.update_install_btn.set_text("立即安装")
+        self.update_retry_btn.set_text("重试下载")
+        self._set_update_progress(
+            True, 1.0,
+            f"下载完成 · {state.get('installer_name')} · {updater.fmt_size(size)} · 完整性校验通过")
+        self._set_update_actions(install=True, later=True)
+        self._set_update_hint("安装包已保存到 data/updates。点击「立即安装」将退出灵动小鲸并启动安装程序覆盖旧版本"
+                              "（保留 config.json 与 data/）；选择「稍后安装」会保留安装包，下次进入本页可再次安装。")
+        if prompt and not self._update_prompt_shown:
+            self._show_install_dialog(state)
+
+    def _show_install_failed_state(self, state: dict):
+        self._update_state = state
+        self._update_force_next = True
+        err = str(state.get("error") or "安装失败")
+        self._set_update_status_color(f"安装失败：{err}", "#ff6b6b")
+        self._set_update_progress(False)
+        self.update_install_btn.set_text("重试安装")
+        self.update_retry_btn.set_text("重新下载")
+        self._set_update_actions(install=True, retry=True)
+        self._set_update_hint("安装包仍保留在 data/updates，可点击「重试安装」；若仍失败，请点「重新下载」获取新的安装包，"
+                              "或点「打开发布页」手动下载安装程序。")
+
+    def _start_update_download(self, force: bool | None = None):
+        from ..core.version import is_newer_release
+        from ..core import updater
+        if self._update_downloading:
+            return
+        data = self._update_release
+        tag = self._update_tag
+        if not data or not tag:
+            return
+        if not self._update_newer or not is_newer_release(tag):
+            self._update_state = {}
+            self._set_update_actions()
+            self._set_update_progress(False)
+            self._set_update_status_color("当前已是最新版本，无需下载更新包", "#30d158")
+            self._set_update_hint("已是最新版本，不会重复下载安装包。")
+            return
+        asset = self._update_asset or updater.pick_installer_asset(data)
+        if not asset:
+            self._set_update_status_color(f"发现新版本 {tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）", "#ff9f0a")
+            return
+        self._update_asset = asset
+        if force is None:
+            force = bool(self._update_force_next)
+        self._update_force_next = False
+        self._update_downloading = True
+        cancel = threading.Event()
+        self._update_cancel = cancel
+        self.update_cancel_btn.set_text("取消下载")
+        self._set_update_actions(cancel=True)
+        self._set_update_status_color(f"正在下载更新包 {tag}…")
+        self._set_update_progress(True, 0.0, "正在下载更新包 0%…")
+        self._set_update_hint("下载在后台进行，可继续使用其他设置页面；可随时点「取消下载」。")
+        from ..core.bg import run_bg, ui as ui_call
+        stamp = {"last": 0.0}
+
+        def _progress(loaded, total):
+            now = time.perf_counter()
+            if now - stamp["last"] < 0.1 and (not total or loaded < total):
+                return
+            stamp["last"] = now
+            ui_call(lambda l=loaded, t=total: self._on_download_progress(l, t))
+
+        def _done(res):
+            self._update_downloading = False
+            self._update_cancel = None
+            self._on_download_done(res)
+
+        def _err(e):
+            self._update_downloading = False
+            self._update_cancel = None
+            self._on_download_error(e)
+
+        run_bg(updater.download_installer, asset, tag, str(data.get("name") or ""), _progress, cancel,
+               str(data.get("html_url") or ""), 2, bool(force), on_done=_done, on_error=_err)
+
+    def _on_download_progress(self, loaded, total):
+        if not self._update_downloading:
+            return
+        from ..core import updater
+        loaded = int(loaded or 0)
+        total = int(total or 0)
+        if total > 0:
+            frac = max(0.0, min(1.0, loaded / total))
+            self.update_progress.set_value(frac)
+            self.update_progress_text.setText(
+                f"正在下载更新包 {frac * 100:.0f}% · {updater.fmt_size(loaded)} / {updater.fmt_size(total)}")
+        else:
+            self.update_progress.set_value(0.0)
+            self.update_progress_text.setText(f"正在下载更新包 · 已下载 {updater.fmt_size(loaded)}")
+
+    def _cancel_update_download(self):
+        if not self._update_downloading or self._update_cancel is None:
+            return
+        self._update_cancel.set()
+        self.update_cancel_btn.set_text("正在取消…")
+
+    def _on_download_done(self, state: dict):
+        self._update_state = state or {}
+        self._update_force_next = False
+        self._show_downloaded_state(self._update_state, prompt=not self._update_prompt_shown)
+
+    def _on_download_error(self, err):
+        from ..core import updater
+        self._update_state = updater.load_state()
+        if isinstance(err, updater.UpdateCancelled):
+            self._show_retry_state({**self._update_state, "status": "cancelled", "error": ""})
+            return
+        if isinstance(err, updater.UpdateIntegrityError):
+            self._set_update_status_color(str(err), "#ff6b6b")
+            self._set_update_progress(False)
+            self._set_update_hint("已删除损坏的安装包；可点击「重试下载」重新获取，或点「打开发布页」手动下载。")
+            self._set_update_actions(retry=True)
+            self.update_retry_btn.set_text("重试下载")
+            return
+        self._show_retry_state({**self._update_state, "status": "failed",
+                                "error": str(self._update_state.get("error") or err)})
+
+    def _clear_update_dialog(self, dlg):
+        if self._update_dialog is dlg:
+            self._update_dialog = None
+
+    def _show_install_dialog(self, state: dict):
+        from ..core import updater
+        from .confirm import ConfirmDialog
+        prev = self._update_dialog
+        if prev is not None:
+            try:
+                prev.close()
+            except RuntimeError:
+                pass
+        self._update_prompt_shown = True
+        size = int(state.get("size") or 0)
+        tag = str(state.get("tag") or self._update_tag or "")
+        text = (f"最新版本 {tag} 已下载完成，是否现在安装？\n\n"
+                f"安装包：{state.get('installer_name') or ''}\n"
+                f"大小：{updater.fmt_size(size)} · 完整性校验通过\n\n"
+                "点击「立即安装」后灵动小鲸会退出并启动安装程序覆盖旧版本，配置与用户数据会保留。\n"
+                "选择「稍后安装」将保留已下载的安装包，下次进入本页可再次安装。")
+        dlg = ConfirmDialog(self, "安装更新", text, confirm_text="立即安装", cancel_text="稍后安装")
+        dlg.confirmed.connect(lambda st=state: self._install_update(st))
+        dlg.cancelled.connect(self._on_install_later)
+        dlg.closed.connect(lambda d=dlg: self._clear_update_dialog(d))
+        self._update_dialog = dlg
+        dlg.show_centered()
+
+    def _install_clicked(self):
+        state = self._update_state or {}
+        if state:
+            self._show_install_dialog(state)
+
+    def _on_install_later(self):
+        state = self._update_state or {}
+        tag = str(state.get("tag") or self._update_tag or "")
+        if state and str(state.get("status") or "") == "downloaded":
+            self._set_update_status_color(f"已下载 {tag} 安装包（已选择稍后安装）", "#ff9f0a")
+            self._set_update_hint("安装包已保留在 data/updates，可随时点击「立即安装」；退出或重启软件不会删除。")
+            self._set_update_actions(install=True, later=True)
+
+    def _install_update(self, state: dict):
+        from ..core import updater
+        path = str(state.get("file_path") or "")
+        size = int(state.get("size") or 0)
+        sha = str(state.get("sha256") or "")
+        ok, reason = updater.verify_file(path, size, sha)
+        if not ok:
+            self._set_update_status_color(f"安装包校验失败：{reason}", "#ff6b6b")
+            self._set_update_progress(False)
+            self._set_update_hint("已下载的安装包可能已损坏，请点击「重新下载」获取新的安装包。")
+            self.update_retry_btn.set_text("重新下载")
+            self._update_force_next = True
+            self._set_update_actions(retry=True)
+            return
+        res = self.cb.get("install_update", lambda p, t="": (False, "当前环境不支持自动安装"))(
+            path, str(state.get("tag") or ""))
+        if isinstance(res, (tuple, list)) and len(res) == 2:
+            ok2, msg2 = bool(res[0]), str(res[1])
+        else:
+            ok2, msg2 = bool(res), "无法启动安装程序"
+        if not ok2:
+            self._set_update_status_color(f"安装失败：{msg2}", "#ff6b6b")
+            self._set_update_hint("可点击「重试安装」重试，或点「打开发布页」手动下载安装程序。")
+            self.update_install_btn.set_text("重试安装")
+            self._set_update_actions(install=True, later=True)
+            return
+        self._set_update_status_color("正在退出并启动安装程序，请稍候…", "#ff9f0a")
+        self._set_update_progress(True, 1.0, "正在启动安装程序…")
+        self._set_update_actions()
+        self._set_update_hint("安装完成后会自动启动新版本；如未自动启动，请手动打开灵动小鲸。")
 
     def _on_update_fail(self, err):
         self._update_busy = False

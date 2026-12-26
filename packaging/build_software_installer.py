@@ -2,7 +2,7 @@
 """Build the Windows x64 software-only installer (Inno Setup 6, no runtime bundled).
 
 用法（无需下载 Python 运行环境，只需要本机已安装 Inno Setup 6）：
-    python packaging/build_software_installer.py --iscc "D:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe" --version 1.9.1 --output ..\\07-发布版本
+    python packaging/build_software_installer.py --iscc "D:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe" --version 1.9.2 --output ..\\07-发布版本
 
 脚本会先按「软件本体包」同样的排除规则收集程序、资源、字体与配置示例（不含 runtime/、models/、data/、config.json），
 再调用 ISCC 编译 packaging/software.iss，输出 Whisland-<版本>-windows-x64-software-setup.exe。
@@ -90,7 +90,7 @@ def write_cache_cleanup(payload: Path, rules: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="1.9.1", help="三段的版本号，例如 1.9.1")
+    parser.add_argument("--version", default="1.9.2", help="三段的版本号，例如 1.9.2")
     parser.add_argument("--iscc", default=None, help="Inno Setup 6 的 ISCC.exe 路径（默认自动查找）")
     parser.add_argument("--output", default=str(ROOT.parent / "07-发布版本"), help="安装程序输出目录")
     args = parser.parse_args()

@@ -16,18 +16,18 @@
 | 类别 | 文件名（以最新版为例） | 是否包含运行环境 | 适用对象 |
 | --- | --- | --- | --- |
 | **1. 完整安装包** | `Whisland_v1.9.0_20261226.zip`（约 270 MB，v1.9.0 运行环境基线） | ✅ 软件本体 + `runtime/`（便携 Python 3.12.10 64 位与全部依赖）+ `models/` | 第一次使用的新用户；电脑上没有 Python 的用户（推荐） |
-| **2a. 软件本体安装程序** | `Whisland-1.9.1-windows-x64-software-setup.exe`（约 33 MB） | ❌ 不含 `runtime/` 与 `models/` | 已有兼容运行环境（覆盖升级），或准备自己安装 Python 的用户；双击 exe 自动安装，推荐 |
-| **2b. 软件本体压缩包** | `Whisland_v1.9.1_20261226_software.zip`（约 35 MB） | ❌ 不含 `runtime/` 与 `models/`，仅含软件程序、资源文件、字体与必要配置示例 | 需要手动解压 / 绿色覆盖升级，或与其他文件合并目录的用户 |
+| **2a. 软件本体安装程序** | `Whisland-1.9.2-windows-x64-software-setup.exe`（约 33 MB） | ❌ 不含 `runtime/` 与 `models/` | 已有兼容运行环境（覆盖升级），或准备自己安装 Python 的用户；双击 exe 自动安装，推荐 |
+| **2b. 软件本体压缩包** | `Whisland_v1.9.2_20261226_software.zip`（约 35 MB） | ❌ 不含 `runtime/` 与 `models/`，仅含软件程序、资源文件、字体与必要配置示例 | 需要手动解压 / 绿色覆盖升级，或与其他文件合并目录的用户 |
 | **3. 运行环境** | 不单独提供压缩包 | — | 完整安装包已内置；只使用软件本体安装程序或压缩包的用户需要准备运行环境，见下方「运行环境」 |
 
 **直接下载链接：**
 
 - 完整安装包（推荐新用户，v1.9.0 运行环境基线）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226.zip>
-- 软件本体安装程序（最新 v1.9.1，双击 exe 自动安装，不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.1/Whisland-1.9.1-windows-x64-software-setup.exe>
-- 软件本体压缩包（最新 v1.9.1，不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.1/Whisland_v1.9.1_20261226_software.zip>
+- 软件本体安装程序（最新 v1.9.2，双击 exe 自动安装，不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.2/Whisland-1.9.2-windows-x64-software-setup.exe>
+- 软件本体压缩包（最新 v1.9.2，不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.2/Whisland_v1.9.2_20261226_software.zip>
 - 全部版本与历史附件：<https://github.com/Dallas52020/wisland/releases>
 
-> v1.9.1 仅更新软件本体（运行环境未变化），完整安装包继续使用 v1.9.0 运行环境基线；已有 v1.9.0 完整包的用户可用 v1.9.1 软件本体安装程序覆盖安装，或解压 v1.9.1 软件本体压缩包覆盖原目录。
+> v1.9.2 仅更新软件本体（运行环境未变化），完整安装包继续使用 v1.9.0 运行环境基线；已有 v1.9.0 完整包的用户可用 v1.9.2 软件本体安装程序覆盖安装，或解压 v1.9.2 软件本体压缩包覆盖原目录；v1.9.1 及以上版本也可在 设置 → 系统 → 软件更新 中点击「立即更新」自动下载安装。
 
 > ⚠️ 软件本体（安装程序或 `*_software.zip`）都不含运行环境：里面没有 `runtime\pythonw.exe`，直接双击 `启动小鲸.bat` 会失败。新用户请下载「完整安装包」；已有运行环境的用户请参考下方「方式二」。
 
@@ -46,7 +46,7 @@
 
 ### 方式一：完整安装包（推荐）
 
-1. 下载 `Whisland_v1.9.0_20261226.zip`（约 270 MB，v1.9.0 运行环境基线；最新软件本体更新见 v1.9.1 发布页，可按「方式二」覆盖）。
+1. 下载 `Whisland_v1.9.0_20261226.zip`（约 270 MB，v1.9.0 运行环境基线；最新软件本体更新见 v1.9.2 发布页，可按「方式二」覆盖）。
 2. 解压到路径中不含特殊字符的目录（例如 `D:\Wisland`）。
 3. 双击文件夹里的 **`启动小鲸.bat`**（使用内置 `runtime\pythonw.exe`，无控制台窗口）或 `wisland.vbs` 启动。
 4. 首次运行会自动生成 `config.json` 与 `data/`，无需其他配置。
@@ -58,14 +58,14 @@
 
 **A. 软件本体安装程序（推荐，双击 exe 自动安装）**
 
-1. 下载 `Whisland-1.9.1-windows-x64-software-setup.exe` 并双击运行，按向导安装（默认目录 `%LOCALAPPDATA%\Programs\Wisland`，需要管理员权限时仅在安装到受保护目录时才会请求；普通用户目录安装无需管理员权限）。
+1. 下载 `Whisland-1.9.2-windows-x64-software-setup.exe` 并双击运行，按向导安装（默认目录 `%LOCALAPPDATA%\Programs\Wisland`，需要管理员权限时仅在安装到受保护目录时才会请求；普通用户目录安装无需管理员权限）。
 2. 安装程序会把软件本体文件放入安装目录，并创建开始菜单 / 桌面快捷方式「灵动小鲸」；快捷方式通过 `wisland.vbs` 启动：如果安装目录或已有旧版目录里有 `runtime/`，会自动使用内置 Python；否则使用 `.venv`；两者都没有时会弹窗引导运行 `setup.bat`。
 3. 升级旧版时直接运行新版安装程序覆盖安装即可，`config.json`、`data/`、`runtime/`、`models/` 不会被覆盖或删除。
 4. **卸载**：安装目录内有清晰命名的 **`卸载程序.exe`**（双击即可运行；Windows「设置 → 应用」或开始菜单「卸载 灵动小鲸」也可启动同一卸载流程）。卸载会先确认「确定要卸载 灵动小鲸 吗？」，然后询问是否保留用户配置与数据（`config.json`、`data/`、`models/`）：选择「是」仅删除程序文件与运行环境，选择「否」一并删除配置与数据。卸载会自动关闭正在运行的灵动小鲸，清理程序文件、资源、缓存、桌面 / 开始菜单快捷方式、开机自启项与卸载注册信息，并在完成时提示是否还有需要手动删除的残留文件。
 
 **B. 软件本体压缩包（手动解压 / 覆盖）**
 
-1. **已有旧版/完整包**：先从托盘右键退出小鲸，把 `Whisland_v1.9.1_20261226_software.zip` 解压后，将里面的文件覆盖到原程序目录（保留 `config.json`、`data/`、`runtime/`、`models/`），再双击 `启动小鲸.bat`。
+1. **已有旧版/完整包**：先从托盘右键退出小鲸，把 `Whisland_v1.9.2_20261226_software.zip` 解压后，将里面的文件覆盖到原程序目录（保留 `config.json`、`data/`、`runtime/`、`models/`），再双击 `启动小鲸.bat`。
 2. **全新自己搭环境**：安装 Python 3.12（64 位，勾选 Add python.exe to PATH）→ 解压软件本体压缩包 → 双击 `setup.bat` 等待创建 `.venv` 并安装依赖 → 双击 `wisland.vbs` 启动。`启动小鲸.bat` 需要 `runtime/` 目录，只在完整安装包或已有运行环境时可用。
 3. 首次运行配置要求与完整安装包相同：自动生成 `config.json` 和 `data/`，API Key 等按需在配置中填写。
 
@@ -74,7 +74,7 @@
 完整安装包解压后（软件本体包 = 去掉 `runtime/` 和 `models/` 后的其余部分）：
 
 ```text
-Wisland_v1.9.1_20261226/   # v1.9.0 运行环境基线完整包根目录为 Wisland_v1.9.0_20261226/
+Wisland_v1.9.2_20261226/   # v1.9.0 运行环境基线完整包根目录为 Wisland_v1.9.0_20261226/
 ├─ 启动小鲸.bat          # 用内置 runtime/ 启动（完整安装包用）
 ├─ wisland.vbs           # 用 .venv 启动（软件本体包 + setup.bat 用）
 ├─ setup.bat             # 创建 .venv 并安装 requirements.txt（需要本机 Python 3.10+）
@@ -123,7 +123,7 @@ Wisland_v1.9.1_20261226/   # v1.9.0 运行环境基线完整包根目录为 Wisl
 
 - **环境未变化**：只构建并上传 `Whisland_<标签>_software.zip`（软件本体包，不含 `runtime/` 与 `models/`）和 `runtime_manifest.json`，不重复上传完整运行环境；完整安装包沿用 `runtime_manifest.json` 记录的基线版本（Release 说明与 README 会注明基线下载链接）。
 - **环境有变化**：同时构建并上传 `Whisland_<标签>_software.zip`（软件本体包）与 `Whisland_<标签>.zip`（完整安装包 = 软件本体 + `runtime/` + `models/`），并把该版本登记为新的运行环境基线。
-- 强制仅上传软件包用 `--software-only`；强制上传完整包用 `--full`；加 `--dry-run` 可只查看将采用的发布方式。发布标签示例：`--tag v1.9.1 --date 2026-12-26 --label v1.9.1_20261226`。
+- 强制仅上传软件包用 `--software-only`；强制上传完整包用 `--full`；加 `--dry-run` 可只查看将采用的发布方式。发布标签示例：`--tag v1.9.2 --date 2026-12-26 --label v1.9.2_20261226`。
 - Release 说明会自动写入「完整安装包 / 软件本体包 / 运行环境」三类说明与首次运行要求，与 README 的「下载」章节保持一致。
 
 下载最新版：

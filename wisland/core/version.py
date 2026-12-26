@@ -6,7 +6,7 @@ import re
 
 APP_NAME = "灵动小鲸"
 APP_NAME_EN = "Whisland"
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 BUILD_DATE = "2026-12-26"
 AUTHOR = "Dallas52020"
 REPO_URL = "https://github.com/Dallas52020/wisland"
@@ -14,9 +14,19 @@ UPSTREAM_URL = "https://github.com/AsamiAkito/wisland"
 
 RELEASES = [
     {
-        "version": "v1.9.1",
+        "version": "v1.9.2",
         "date": "2026-12-26",
         "current": True,
+        "notes": [
+            "设置 → 系统 → 软件更新新增「立即更新」：后台下载最新版安装程序，显示进度条与百分比，可取消、断点续传，网络失败自动重试，可继续使用其他设置页面",
+            "下载完成自动校验安装包（PE 头、文件大小、SHA-256），弹出「安装更新」确认弹窗（立即安装 / 稍后安装）；稍后安装保留安装包，下次进入更新页再次提示",
+            "确认安装后退出灵动小鲸并启动后台安装助手，以静默方式覆盖安装并自动启动新版本；安装失败保留安装包、记录 install.log 并支持重试安装 / 重新下载",
+            "GitHub API 限流走 Atom 通道时从 Release 附件页面补取安装包 SHA-256，备用通道同样做完整性校验；修复长消息确认弹窗文字截断",
+        ],
+    },
+    {
+        "version": "v1.9.1",
+        "date": "2026-12-26",
         "notes": [
             "新用户默认设置采用预设 JSON（whisland-preset-v1.9.0-20261226.json）：首次启动生成的 config.json 与「恢复默认设置」直接使用该预设，已有用户的配置保留不变",
             "运行环境未变化，仅发布软件本体安装程序与软件本体压缩包；完整安装包继续沿用 v1.9.0 运行环境基线",

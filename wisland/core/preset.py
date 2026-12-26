@@ -5,7 +5,7 @@
 {
   "format": "whisland-settings-preset",
   "format_version": 1,
-  "app_version": "1.9.1",
+  "app_version": "1.9.2",
   "exported_at": "2026-12-26 18:00:00",
   "notes": "...",
   "device_independent": true,
