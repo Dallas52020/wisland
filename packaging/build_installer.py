@@ -52,6 +52,23 @@ def copy_application(payload):
         shutil.copyfile(source, dest)
 
 
+def build_uninstall_launcher(payload):
+    """UNINSTALL_LAUNCHER: 编译「卸载程序.exe」启动器（.NET Framework 4 WinExe）。"""
+    csc = None
+    for cand in (r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+                 r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"):
+        if Path(cand).is_file():
+            csc = cand
+            break
+    if csc is None:
+        raise FileNotFoundError("找不到 .NET Framework 4 的 csc.exe，无法编译「卸载程序.exe」启动器")
+    dest = payload / "卸载程序.exe"
+    subprocess.run([csc, "/nologo", "/target:winexe", "/optimize+", f"/out:{dest}",
+                    "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+                    str(PACKAGE / "uninstall_launcher.cs")], check=True)
+    return dest
+
+
 def check_payload(payload):
     roots = {str(ROOT), str(Path.home())}
     needles = {variant.encode(encoding) for path in roots for variant in (path, path.replace("\\", "/"))
@@ -98,6 +115,7 @@ def main():
             urllib.request.urlretrieve(EMBED_URL, embed_zip)
         prepare_runtime(payload / "runtime", embed_zip)
         copy_application(payload)
+        build_uninstall_launcher(payload)
         check_payload(payload)
         cleanup = work / "cleanup.iss"
         write_cache_cleanup(payload, cleanup)

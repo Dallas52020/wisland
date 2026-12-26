@@ -25,6 +25,26 @@ ISCC_CANDIDATES = (
     Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
     Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
 )
+CSC_CANDIDATES = (
+    Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    Path(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"),
+)
+
+
+def find_csc() -> Path:
+    for cand in CSC_CANDIDATES:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("找不到 .NET Framework 4 的 csc.exe，无法编译「卸载程序.exe」启动器")
+
+
+def build_uninstall_launcher(payload: Path) -> Path:
+    """编译「卸载程序.exe」启动器（.NET Framework 4 WinExe，双击调用同目录 unins000.exe）。"""
+    dest = payload / "卸载程序.exe"
+    subprocess.run([str(find_csc()), "/nologo", "/target:winexe", "/optimize+",
+                    f"/out:{dest}", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
+                    str(PACKAGE / "uninstall_launcher.cs")], check=True)
+    return dest
 
 
 def find_iscc(explicit: str | None) -> Path:
@@ -84,6 +104,7 @@ def main() -> int:
         work = Path(scratch)
         payload = work / "payload"
         count = copy_software_payload(payload)
+        build_uninstall_launcher(payload)
         cleanup = work / "cleanup.iss"
         write_cache_cleanup(payload, cleanup)
         subprocess.run([str(iscc), f"/DAppVersion={version}", f"/DPayload={payload}",

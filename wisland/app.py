@@ -118,6 +118,11 @@ def main():
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Whisland.Desktop")
         try:
+            # UNINSTALL_APP_MUTEX: 安装 / 卸载程序通过同名互斥量检测并关闭正在运行的灵动小鲸
+            ctypes.windll.kernel32.CreateMutexW(None, False, "Whisland_SingleInstance_Mutex")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             ctypes.windll.winmm.timeBeginPeriod(1)  # ANIM_HR: 1ms 计时精度，保证高刷动画定时器准时触发
         except Exception:  # noqa: BLE001
             pass
@@ -692,8 +697,52 @@ def main():
             QtWidgets.QApplication.instance().quit()
         QtCore.QTimer.singleShot(180, _do)
 
+    reset_dialog_ref = [None]
+
+    def reset_config():
+        """SETTING_RESET: 恢复全部默认设置（含重新触发首次引导），确认后重启程序。
+
+        RERUN_CONFIRM_NONBLOCK: 自绘置顶非阻塞确认弹窗，避免原生模态框被置顶面板遮挡造成卡死。
+        """
+        from .ui.confirm import ConfirmDialog
+        prev = reset_dialog_ref[0]
+        if prev is not None:
+            try:
+                prev.close()
+            except RuntimeError:
+                pass
+        text = ("将把 config.json 恢复为全部默认设置（主题、外观、快捷键、功能开关等），"
+                "并重新进入首次启动引导。\n\ndata/ 中的任务、剪贴板、录制等用户数据不会被删除。")
+        dlg = ConfirmDialog(settings_panel, "恢复默认设置", text,
+                            confirm_text="恢复默认并重启", cancel_text="取消")
+
+        def _yes():
+            cfg.reset_defaults()
+            restart_app()
+
+        def _closed():
+            if reset_dialog_ref[0] is dlg:
+                reset_dialog_ref[0] = None
+
+        dlg.confirmed.connect(_yes)
+        dlg.closed.connect(_closed)
+        reset_dialog_ref[0] = dlg
+        dlg.show_centered()
+
+    def get_onboarding_status() -> str:
+        """DEV_RERUN_ONBOARDING: 开发者入口显示的当前首次引导状态。"""
+        ob = cfg.get("onboarding")
+        ob = ob if isinstance(ob, dict) else {}
+        if cfg.needs_onboarding():
+            if ob.get("completed") and str(ob.get("version") or "") != VERSION:
+                return f"需要重新引导（上次完成于 v{ob.get('version')}，当前 v{VERSION}）"
+            return "未完成（首次启动、配置已重置或清除）"
+        extra = " · 曾跳过" if ob.get("skipped") else ""
+        return f"已完成（v{ob.get('version')} · {ob.get('completed_at')}{extra}）"
+
     from .ui.settings import SettingsPanel
-    settings_panel = SettingsPanel({
+    ctx.preset_status = None
+    settings_cb = {
         "get_theme": lambda: cfg.get("island.theme", "auto"),
         "theme": lambda m: (cfg.set("island.theme", m), theme.set_mode(m)),
         "get_expand_mode": lambda: island.expand_mode(),
@@ -730,6 +779,10 @@ def main():
         "get_always_on_top": lambda: bool(island.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint),
         "always_on_top": lambda on: (cfg.set("island.always_on_top", on), island.set_always_on_top(on)),
         "autostart": set_autostart,
+        "show_onboarding": lambda: show_onboarding(True),
+        "rerun_onboarding": lambda: rerun_onboarding(),
+        "get_onboarding_status": lambda: get_onboarding_status(),
+        "reset_config": reset_config,
         "edit_config": lambda: os.startfile(str(CONFIG_PATH)),  # noqa: S606
         "reload": reload_cfg,
         "data_dir": lambda: os.startfile(str(DATA_DIR)),  # noqa: S606
@@ -783,7 +836,13 @@ def main():
         "get_grid_step": lambda: int(cfg.get("dev.grid_step", 20)),
         "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
                                 island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),
-    })
+        "export_settings_preset": lambda path: export_settings_preset(path),
+        "import_settings_preset": lambda path: import_settings_preset(path),
+        "get_preset_status": lambda: ctx.preset_status,
+        "set_preset_status": lambda ok, msg: setattr(ctx, "preset_status", (bool(ok), str(msg))),
+    }
+    settings_panel = SettingsPanel(settings_cb)
+
     def set_ui_param(key: str, v, save: bool):
         cfg.set(f"ui.{key}", round(float(v), 3), save=save)
         island.update()
@@ -794,6 +853,249 @@ def main():
     island.nav.add_right_button(G.GEAR, "设置", lambda: settings_panel.toggle(island.nav))
     island.settings_panel = settings_panel
     harness.status_changed.connect(lambda s: settings_panel.set_bridge_status(s["online"]))
+
+    # ---------------- 设置预设 JSON 导入 / 导出（PRESET_IMPORT_EXPORT） ----------------
+    def rebuild_settings_panel():
+        """导入预设后重建设置面板，让所有界面选项与最新配置保持一致。"""
+        nonlocal settings_panel
+        old = settings_panel
+        try:
+            was_visible = old.isVisible()
+            old_opacity = old.windowOpacity()
+            old_pos = old.pos()
+        except RuntimeError:
+            was_visible, old_opacity, old_pos = False, 1.0, None
+        new = SettingsPanel(settings_cb)
+        settings_panel = new
+        island.settings_panel = new
+        try:
+            new.set_bridge_status(harness.online)
+        except Exception:  # noqa: BLE001
+            pass
+        if was_visible:
+            try:
+                new.setWindowOpacity(old_opacity)
+                if old_pos is not None:
+                    new.move(old_pos)
+            except Exception:  # noqa: BLE001
+                pass
+            new.show()
+            new.raise_()
+            try:
+                new._open_category("system")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        try:
+            old.hide()
+            old.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass
+        return new
+
+    def apply_preset_runtime():
+        """把导入后的配置同步应用到正在运行的界面与灵动岛。"""
+        try:
+            reload_cfg()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
+            island.set_island_style(str(cfg.get("island.style", "snap") or "snap"))
+            island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"))
+            island.set_passthrough(bool(cfg.get("island.passthrough", False)))
+            island.set_capture_visible(not bool(cfg.get("island.exclude_from_capture", False)))
+            island.set_always_on_top(bool(cfg.get("island.always_on_top", True)))
+            island.set_expand_width(float(cfg.get("island.expand_width", 660)))
+            island.set_corner_radius(float(cfg.get("island.corner_radius", 30)))
+            apply_ball_cfg()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            P["home"].apply_home_cfg()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            island.set_grid(bool(cfg.get("dev.grid_on", False)), int(cfg.get("dev.grid_step", 20)))
+            island._kick()
+            island.update()
+            for w in island.findChildren(QtWidgets.QWidget):
+                w.update()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def export_settings_preset(path: str):
+        import json
+        from pathlib import Path as _Path
+        from .core.preset import export_preset
+        try:
+            data = export_preset(cfg)
+            p = _Path(path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(p.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception as exc:  # noqa: BLE001
+            ctx.preset_status = (False, f"导出失败：{exc}")
+            return ctx.preset_status
+        ctx.preset_status = (True, f"导出成功：已写入 {len(data['items'])} 项设置 → {p}")
+        return ctx.preset_status
+
+    def import_settings_preset(path: str):
+        from pathlib import Path as _Path
+        from .core.preset import apply_preset, parse_preset_text
+        try:
+            p = _Path(path)
+            text = p.read_text(encoding="utf-8-sig")
+        except Exception as exc:  # noqa: BLE001
+            ctx.preset_status = (False, f"导入失败：无法读取预设文件（{exc}）")
+            return ctx.preset_status
+        result, _raw = parse_preset_text(text)
+        if not result.ok:
+            errs = result.errors
+            msg = "导入失败：" + "；".join(errs[:4])
+            if len(errs) > 4:
+                msg += f"（另有 {len(errs) - 4} 项错误）"
+            ctx.preset_status = (False, msg)
+            return ctx.preset_status
+        try:
+            report, backup_path = apply_preset(cfg, result, DATA_DIR / "config_backups")
+        except Exception as exc:  # noqa: BLE001
+            ctx.preset_status = (False, f"导入失败：写入配置时出错，现有配置未被破坏（{exc}）")
+            return ctx.preset_status
+        apply_preset_runtime()
+        lines = [f"导入成功：已应用预设（{report['applied']} 项，缺失项按默认值补齐 {report['defaults_filled']} 项）"]
+        if report["unknown"]:
+            lines.append(f"未知配置项 {report['unknown']} 个已保留记录（preset_import.unknown）")
+        for w in report["warnings"][:3]:
+            lines.append("· " + w)
+        if len(report["warnings"]) > 3:
+            lines.append(f"· 另有 {len(report['warnings']) - 3} 条提示")
+        lines.append(f"原配置已备份：{backup_path}")
+        ctx.preset_status = (True, "\n".join(lines))
+        try:
+            rebuild_settings_panel()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            island.activity({"glyph": G.CHECK, "title": "已应用设置预设", "sub": f"{report['applied']} 项设置"}, 3.0)
+        except Exception:  # noqa: BLE001
+            pass
+        return ctx.preset_status
+
+    # ---------------- 首次启动引导（ONBOARDING） ----------------
+    onboarding_wizard = None
+
+    def apply_onboarding(values: dict, skipped: bool):
+        """保存引导选择 / 跳过状态并即时应用到运行中的界面。"""
+        from .ui.onboarding import STYLE_ORDER as _SO, EXPAND_ORDER as _EO
+        try:
+            if skipped:
+                cfg.finish_onboarding(None, skipped=True)
+                return
+            for key, value in (values or {}).items():
+                if key == "autostart":
+                    continue
+                cfg.set(key, value, save=False)
+            cfg.finish_onboarding(None, skipped=False)
+            try:
+                theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                island.set_island_style(str(cfg.get("island.style", "snap") or "snap"))
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"))
+            except Exception:  # noqa: BLE001
+                pass
+            if "autostart" in (values or {}):
+                try:
+                    set_autostart(bool(values["autostart"]))
+                except OSError:
+                    pass
+            try:
+                sp = settings_panel
+                cur = str(cfg.get("island.theme", "auto") or "auto")
+                from .ui.onboarding import THEME_ORDER as _TO
+                sp.theme_picker.current = cur if cur in _TO else "auto"
+                sp.theme_picker.update()
+                cur_style = str(cfg.get("island.style", "snap") or "snap")
+                sp.style_seg.set_index(_SO.index(cur_style) if cur_style in _SO else 0, emit=False)
+                cur_exp = str(cfg.get("island.expand_mode", "hover") or "hover")
+                sp.expand_seg.set_index(_EO.index(cur_exp) if cur_exp in _EO else 0, emit=False)
+            except Exception:  # noqa: BLE001
+                pass
+            island._kick()
+            island.update()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def show_onboarding(force: bool = False):
+        nonlocal onboarding_wizard
+        if not force and not cfg.needs_onboarding():
+            return
+        if onboarding_wizard is not None:
+            try:
+                if onboarding_wizard.isVisible():
+                    onboarding_wizard.raise_()
+                    onboarding_wizard.activateWindow()
+                    return
+            except RuntimeError:
+                onboarding_wizard = None
+        if force:
+            try:
+                settings_panel.fade_out()
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            # 首次自动引导：释放启动展开的置顶锁定并收起灵动岛，避免遮挡向导
+            try:
+                island.locks.discard("pin")
+                if island.expanded:
+                    island.collapse()
+            except Exception:  # noqa: BLE001
+                pass
+        from .ui.onboarding import OnboardingWizard
+        try:
+            w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled)
+        except Exception as exc:  # noqa: BLE001
+            # ONBOARDING_ERROR_GUARD: 初始化失败时记录日志并保持主界面可用，不阻塞事件循环
+            traceback.print_exc()
+            try:
+                with open(DATA_DIR / "wisland.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"[onboarding] 引导界面初始化失败：{exc!r}\n{traceback.format_exc()}\n")
+            except OSError:
+                pass
+            try:
+                island.activity({"glyph": G.GEAR, "title": "引导界面启动失败", "sub": str(exc)[:40]}, 4.0)
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        onboarding_wizard = w
+
+        def _closed():
+            nonlocal onboarding_wizard
+            onboarding_wizard = None
+
+        w.closed.connect(_closed)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+        ctx.show_onboarding = show_onboarding
+
+    ctx.show_onboarding = show_onboarding
+
+    def rerun_onboarding():
+        """DEV_RERUN_ONBOARDING: 仅重置引导完成状态并立即重开引导，保留其他已保存设置。"""
+        try:
+            for key, val in (("onboarding.completed", False), ("onboarding.skipped", False),
+                             ("onboarding.version", ""), ("onboarding.completed_at", "")):
+                cfg.set(key, val, save=False)
+            cfg.save()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        show_onboarding(True)
 
     tray = QtWidgets.QSystemTrayIcon(app_icon, app)
     tray.setToolTip("灵动小鲸 灵动岛")
@@ -881,6 +1183,8 @@ def main():
         ctx.stocks.start()
     fs_timer.start()
     harness.start()
+    if cfg.needs_onboarding():
+        QtCore.QTimer.singleShot(650, lambda: show_onboarding(False))
 
     def shutdown():
         ctx.live.stop(wait=True)
