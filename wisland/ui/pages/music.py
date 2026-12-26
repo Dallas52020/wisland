@@ -7,7 +7,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...core.config import cfg
 from ...services.localplayer import _title_of
 from ..theme import G, W, icon_font, theme, ui_font
-from ..widgets import Card, frosted_card, hbox, painter
+from ..widgets import Card, frosted_big_card, hbox, painter
 from .base import Page
 from .home import MediaCard
 
@@ -93,7 +93,7 @@ class PlaylistCard(Card):
     def paintEvent(self, e):
         p = painter(self)
         full = QtCore.QRectF(self.rect())
-        frosted_card(p, full, 56.0)
+        frosted_big_card(p, full)
 
         p.setFont(ui_font(12.5, W.DemiBold))
         p.setPen(theme.text(0.95))
@@ -170,9 +170,9 @@ class MusicPage(Page):
         super().__init__(ctx)
         step = self._step()
         self.media = MediaCard(ctx)
-        self.media.setFixedSize(step * 10, step * 10)
+        self.media.setFixedSize(step * 12, step * 12)
         self.playlist = PlaylistCard()
-        self.playlist.setFixedSize(step * 17, step * 10)
+        self.playlist.setFixedSize(step * 12, step * 12)
         self.playlist.play_requested.connect(self._play_track)
         lay = hbox(self.media, step, self.playlist, None, spacing=0)
         lay.setAlignment(self.media, Qt.AlignmentFlag.AlignTop)      # 贴顶：避免卡片被布局纵向居中而偏离网格
@@ -230,10 +230,10 @@ class MusicPage(Page):
 
     def _snap_grid(self):
         step = self._step()
-        if self.media.width() != step * 10:
-            self.media.setFixedSize(step * 10, step * 10)
-        if self.playlist.width() != step * 17:
-            self.playlist.setFixedSize(step * 17, step * 10)
+        if self.media.width() != step * 12:
+            self.media.setFixedSize(step * 12, step * 12)
+        if self.playlist.width() != step * 12:
+            self.playlist.setFixedSize(step * 12, step * 12)
         target = getattr(getattr(self, "island", None), "content", None)
         if target is None:
             return

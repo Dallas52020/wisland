@@ -106,6 +106,15 @@ def _info(p: QtGui.QPainter) -> None:
     _line(p, 12.0, 11.2, 12.0, 16.6)
 
 
+def _report(p: QtGui.QPainter) -> None:
+    """报告问题：带感叹号的对话气泡。"""
+    p.drawRoundedRect(QtCore.QRectF(3.8, 4.4, 16.4, 12.2), 3.4, 3.4)
+    _line(p, 8.6, 16.6, 7.2, 20.2)
+    _line(p, 7.2, 20.2, 12.0, 16.6)
+    _line(p, 12.0, 7.8, 12.0, 12.2)
+    p.drawEllipse(QtCore.QPointF(12.0, 14.5), 0.9, 0.9)
+
+
 def _update(p: QtGui.QPainter) -> None:
     rect = QtCore.QRectF(4.4, 4.4, 15.2, 15.2)
     path = QtGui.QPainterPath()
@@ -151,6 +160,11 @@ def _capsule(p: QtGui.QPainter) -> None:
     p.drawEllipse(QtCore.QPointF(8.0, 12.0), 0.9, 0.9)
     p.drawEllipse(QtCore.QPointF(12.0, 12.0), 0.9, 0.9)
     p.drawEllipse(QtCore.QPointF(16.0, 12.0), 0.9, 0.9)
+
+
+def _island(p: QtGui.QPainter) -> None:
+    p.drawRoundedRect(QtCore.QRectF(2.8, 7.5, 18.4, 9.0), 4.5, 4.5)
+    _line(p, 8.5, 12.0, 15.5, 12.0)
 
 
 def _clock(p: QtGui.QPainter) -> None:
@@ -218,7 +232,9 @@ ICONS = {
     "card": _card,
     "button": _button,
     "capsule": _capsule,
+    "island": _island,
     "info": _info,
+    "report": _report,
     "update": _update,
     "chevron_right": _chevron_right,
     "chevron_left": _chevron_left,

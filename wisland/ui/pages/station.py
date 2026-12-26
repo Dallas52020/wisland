@@ -754,6 +754,61 @@ class FileStationPage(Page):
         self._notice(f"加入失败：{err}", 3.2)
         self._refresh()
 
+    @staticmethod
+    def _drop_image_from_mime(mime):
+        """从拖入数据中提取图片（支持 QImage / QPixmap / 原始图片字节）。"""
+        if mime is None:
+            return None
+        try:
+            if mime.hasImage():
+                data = mime.imageData()
+                if isinstance(data, QtGui.QImage):
+                    return data
+                if hasattr(data, "toImage"):
+                    return data.toImage()
+                if isinstance(data, (bytes, bytearray)):
+                    img = QtGui.QImage.fromData(bytes(data))
+                    if not img.isNull():
+                        return img
+            for fmt in mime.formats():
+                f = str(fmt).lower()
+                if ("image" in f or f in ("png", "dib", "dibv5", "bitmap", "application/x-qt-image")
+                        or "filecontents" in f):
+                    raw = mime.data(fmt)
+                    if raw:
+                        img = QtGui.QImage.fromData(bytes(raw))
+                        if not img.isNull():
+                            return img
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    def import_image(self, img, name=None):
+        """将已有 QImage 暂存为 PNG（中转站图片、截图复制共用）。"""
+        if img is None or img.isNull():
+            self._notice("图片为空")
+            return False
+        name = name or f"图片_{time.strftime('%Y%m%d_%H%M%S')}.png"
+
+        def _done(_it):
+            self._notice("已收进图片")
+            self._refresh()
+
+        def _err(e):
+            self._notice(f"加入失败：{e}", 3.2)
+            self._refresh()
+
+        run_bg(self.svc.add_image, img, name, on_done=_done, on_error=_err)
+        return True
+
+    def import_drop_image(self, mime, name=None):
+        """聊天窗口图片直接拖入灵动岛时暂存为 PNG。"""
+        img = self._drop_image_from_mime(mime)
+        if img is None or img.isNull():
+            self._notice("未识别到可暂存的图片")
+            return False
+        return self.import_image(img, name or f"拖动图片_{time.strftime('%Y%m%d_%H%M%S')}.png")
+
     def import_drop_urls(self, urls, move: bool = False):
         """外部文件拖入岛上的入口（由 Island.dropEvent 调用）。"""
         local, links = [], []

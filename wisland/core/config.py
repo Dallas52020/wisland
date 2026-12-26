@@ -45,7 +45,7 @@ DEFAULTS: dict = {
         "clock_ampm": False,        # CLOCK_AMPM: 时钟显示 AM / PM（12 小时制）
         "weather_items": ["temp"],  # WEATHER_MOUNT: 天气挂载可选显示项 aqi/humidity/rain/temp/uv/wind
         "weather_ball_item": "temp",  # WEATHER_WIND_BALL: 天气灵动球内容 temp=气温 / wind=风
-        "edge_strip": False,        # 收起时仅显示沿吸附边的 4 像素细条
+        "edge_strip": False,        # 旧「极简细边」开关（已迁移为 island.style="strip"）
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
         "always_on_top": True,      # 全局置顶：普通窗口无法盖住灵动岛（设置窗可关）
@@ -81,12 +81,14 @@ DEFAULTS: dict = {
         "card_rim_glow_width": 1.6,   # 贴合镜边形状的内侧高光宽度（px，0 = 关闭）
         "card_rim_alpha": 30.0,       # 1px 镜边强度
         "card_glass_boost": 0.0,      # 卡片玻璃底亮度微调（-0.1–0.3）
+        "island_edge_width": 1.2,     # 灵动岛边缘白边粗细（px，0 = 关闭）
     },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",
         "translate": "Ctrl+Alt+J",
         "clipboard": "Ctrl+Alt+V",
         "station": "Ctrl+Alt+S",   # STATION_ENTRY: 打开/收起文件中转站页
+        "screenshot": "Ctrl+Alt+A",   # SCREENSHOT: 启动截图
     },
     "media": {
         "auto_show": True,           # 开始播放时收起态自动切到音乐（暂停 8 秒后切回）
@@ -178,6 +180,7 @@ DEFAULTS: dict = {
                 "warn_count": 20,        # STATION_WARN: 条目达到该数量时提示清理（不自动删除）
                 "min_free_gb": 1.0},     # STATION_MIN_FREE: 写入前需保留的磁盘剩余空间（GB）
     "clipboard": {"max": 10},      # 只保留最近 10 条（置顶的不计）
+    "recorder": {"audio_source": "mic"},  # 录音来源：mic=麦克风 / loopback=系统声音
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
@@ -216,6 +219,11 @@ class Config(QtCore.QObject):
                 print("config.json 解析失败，使用默认值：", e)
         with self._lock:
             self.data = _merge(DEFAULTS, user)
+            island = self.data.setdefault("island", {})
+            if island.get("edge_strip"):
+                # STYLE_STRIP_MIGRATE: 旧「极简细边」开关迁移为第三种灵动岛样式
+                island["style"] = "strip"
+                island["edge_strip"] = False
         if not CONFIG_PATH.exists():
             self.save()
 

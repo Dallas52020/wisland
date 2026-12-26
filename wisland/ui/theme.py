@@ -2,11 +2,28 @@
 """主题：浅色 / 深色毛玻璃配色、字体、图标码位。auto 模式按身后画面亮度自动切换。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6 import QtCore, QtGui
 
-UI_FAMILIES = ["HarmonyOS Sans", "MiSans", "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI"]
-NUM_FAMILIES = ["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"]
+APP_FONT = "M Ying Hei PRC"
+FONT_DIR = Path(__file__).resolve().parents[2] / "assets" / "fonts"
+UI_FAMILIES = [APP_FONT, "HarmonyOS Sans", "MiSans", "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI"]
+NUM_FAMILIES = [APP_FONT, "HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"]
 ICON_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
+
+
+def register_fonts() -> list[str]:
+    """注册 assets/fonts 下的盈黑（MYingHeiPRC）字体文件，必须在创建 QApplication 之后调用。"""
+    families: list[str] = []
+    if FONT_DIR.is_dir():
+        for path in sorted(FONT_DIR.glob("*.ttf")):
+            fid = QtGui.QFontDatabase.addApplicationFont(str(path))
+            if fid >= 0:
+                for fam in QtGui.QFontDatabase.applicationFontFamilies(fid):
+                    if fam not in families:
+                        families.append(fam)
+    return families
 
 
 class G:
@@ -67,7 +84,8 @@ def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, n
     f = QtGui.QFont()
     f.setFamilies(NUM_FAMILIES + UI_FAMILIES if num else UI_FAMILIES)
     f.setPixelSize(max(1, round(px)))
-    f.setWeight(weight)
+    # 盈黑没有 W6：DemiBold 直接落到真实 W7，避免 Qt 用 W5 合成假粗体
+    f.setWeight(QtGui.QFont.Weight.Bold if weight == QtGui.QFont.Weight.DemiBold else weight)
     f.setHintingPreference(QtGui.QFont.HintingPreference.PreferNoHinting)
     return f
 

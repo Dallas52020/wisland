@@ -18,6 +18,8 @@ from .widgets import rounded_pixmap
 Qt = QtCore.Qt
 H_IDLE = 34
 H_MEDIA = 36
+H_DROP = 80         # STATION_DRAG_HINT: 拖动文件时的灵动胶囊高度
+W_DROP = 340        # STATION_DRAG_HINT: 拖动文件时的灵动胶囊宽度
 H_ACT = 40
 H_SUB = 60          # 实时字幕：上日语、下中文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
@@ -70,6 +72,15 @@ WEATHER_ITEMS = [
 WEATHER_ITEM_IDS = [k for k, _ in WEATHER_ITEMS]
 WEATHER_DEFAULT_ITEMS = ["temp"]
 WEATHER_TEMP_RANGE = (-10.0, 42.0)   # WEATHER_TEMP_BALL: 气温圆弧标尺范围（°C，冷端→热端）
+
+
+def island_edge_width() -> float:
+    """ISLAND_EDGE: 灵动岛与灵动球共用边缘白边粗细（px，0–6）。"""
+    try:
+        width = float(cfg.get("ui.island_edge_width", 1.2))
+    except (TypeError, ValueError):
+        width = 1.2
+    return max(0.0, min(6.0, width))
 
 
 def _ball_opaque_color() -> QtGui.QColor:
@@ -369,7 +380,7 @@ def paint_clock_ball(p: QtGui.QPainter, rect: QtCore.QRectF, style: str, fg=None
     BOT = Qt.AlignmentFlag.AlignBottom
     TOP = Qt.AlignmentFlag.AlignTop
 
-    def dial(rad_ratio=0.27, with_sec=False, with_tick=False):
+    def dial(rad_ratio=0.40, with_sec=False, with_tick=False):
         rad = max(4.0, min(w, h) * rad_ratio)
         pen = QtGui.QPen(c1, max(1.1, 1.4 * k))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -749,6 +760,8 @@ class CompactView:
         self.ticker: list[tuple[str, float, float]] = []  # (name, price, pct)
         self._mode = "idle"
         self._mode_t = 0.0
+        self.drop_hint = False             # STATION_DRAG_HINT: 检测到文件拖动时的提示胶囊
+        self._drop_hint_text = "拖动到这里暂存"
         # 收起态视图（滚轮切换）：clock = 时间天气，pet = 可爱形象，music = 音乐
         self.views = ["clock", "pet", "music"]
         self.view = "clock"
@@ -846,6 +859,10 @@ class CompactView:
 
     def playing(self) -> bool:
         return bool(self.media.get("has_session") and self.media.get("playing") and self.media.get("title"))
+
+    def set_drop_hint(self, on: bool):
+        """STATION_DRAG_HINT: 文件拖动提示状态。"""
+        self.drop_hint = bool(on)
 
     # ---------- BALL_MOUNT: 挂载功能 / 灵动球 ----------
     def set_mounted(self, enabled: bool, mounted, current_key: str | None = None, loop: bool = False):
@@ -1061,8 +1078,7 @@ class CompactView:
                     edge: str, step: float, res=None):
         """BALL_SHIFT_UNION: 换位动画（并集轮廓版）。向左滑（dir=+1）：
         ① 右侧球滑到中间、长成灵动岛；② 中间灵动岛滑到左侧、缩成灵动球；③ 右侧再淡入一个新球（若有）；
-        向右滑（dir=-1）左右镜像。两个形变体先做路径并集，只描一次外轮廓与镜边——
-        运动途中不会出现两套描边叠加（层叠感）。"""
+        向右滑（dir=-1）左右镜像。两个形变体先做路径并集，共用同一纯色轮廓。"""
         if res is None:
             res = self._shift_progress(body)
         if res is None:
@@ -1102,20 +1118,17 @@ class CompactView:
         union = _shape(r_out)
         if r_in is not None:
             union = union.united(_shape(r_in))
-        # 柔和阴影 + 纯色底 + 单次外轮廓 / 镜边（并集边界）
+        # 纯色底 + 白边（并集轮廓）
         p.save()
         p.setOpacity(max(0.0, min(1.0, a)))
-        sh = union.translated(0, 1.5)
-        for wdt, al in ((14, 5), (8, 9), (4, 14)):
-            p.strokePath(sh, QtGui.QPen(QtGui.QColor(0, 0, 0, al), wdt))
         p.fillPath(union, self._ball_flat_color(False))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.strokePath(union, QtGui.QPen(theme.outline(), 1.6))
-        ub = union.boundingRect()
-        rg = QtGui.QLinearGradient(0, ub.top(), 0, ub.bottom())
-        rg.setColorAt(0, theme.rim_top())
-        rg.setColorAt(1, theme.rim_bottom())
-        p.strokePath(union, QtGui.QPen(QtGui.QBrush(rg), 1.0))
+        width = island_edge_width()
+        if width > 0.01:
+            pen = QtGui.QPen(QtGui.QColor(255, 255, 255, 190), width)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(pen)
+            p.strokePath(union, pen)
         p.restore()
 
         # ③ 内容：各自裁剪在自身形变形状内，位置/字号固定，只做淡入淡出
@@ -1166,25 +1179,18 @@ class CompactView:
         return col
 
     def _paint_ball_body(self, p: QtGui.QPainter, rect: QtCore.QRectF, hover: bool, alpha: float):
-        """球体底色 + 投影 + 镜边（不含流光与内容），常态球与动画共用。"""
+        """球体底色 + 白边（无阴影、流光与内容），常态球与动画共用。"""
         p.save()
         p.setOpacity(alpha)
-        k = max(0.5, rect.width() / 40.0)      # 内部元素按球径等比缩放（40px 为基准设计）
         # 底色：主题纯色（与灵动岛同色系），无液态玻璃质感
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QtGui.QColor(0, 0, 0, 40 if not theme.dark else 70))
-        p.drawEllipse(rect.adjusted(0, 1.5 * k, 0, 2.5 * k))
         p.setBrush(self._ball_flat_color(hover))
         p.drawEllipse(rect)
-        # BALL_MOUNT_EDGE: 边缘与灵动岛一致 —— 外侧极淡暗线 + 内侧上→下渐变高光边
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QtGui.QPen(theme.outline(), 1.6))
-        p.drawEllipse(rect)
-        rg = QtGui.QLinearGradient(0, rect.top(), 0, rect.bottom())
-        rg.setColorAt(0, theme.rim_top())
-        rg.setColorAt(1, theme.rim_bottom())
-        p.setPen(QtGui.QPen(QtGui.QBrush(rg), 1.0))
-        p.drawEllipse(rect)
+        width = island_edge_width()
+        if width > 0.01:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 190), width))
+            p.drawEllipse(rect)
         p.restore()
 
     def _paint_ball(self, p: QtGui.QPainter, rect: QtCore.QRectF, info: dict, alpha: float, hover: bool,
@@ -1242,7 +1248,9 @@ class CompactView:
 
     def mode(self) -> str:
         now = time.monotonic()
-        if self.activity and now < self.activity["until"]:
+        if self.drop_hint:
+            m = "drop"
+        elif self.activity and now < self.activity["until"]:
             m = "activity"
         elif self.sub_active():
             m = "subtitle"            # 有人在说话时字幕优先；安静几秒后回到原视图（音乐 / 时间 / 小形象）
@@ -1272,6 +1280,8 @@ class CompactView:
     def size_hint(self) -> tuple[float, float]:
         m = self.mode()
         nb = sum(1 for v in self.badges.values() if v)
+        if m == "drop":
+            return W_DROP, H_DROP
         if m == "activity":
             a = self.activity
             t = a.get("type")
@@ -1319,7 +1329,9 @@ class CompactView:
         p.setClipRect(clip, Qt.ClipOperation.IntersectClip)
         if m != "media":
             self.play_rect = None
-        if m == "activity":
+        if m == "drop":
+            self._paint_drop_hint(p, r, a)
+        elif m == "activity":
             self._paint_activity(p, r, a)
         elif m == "subtitle":
             self._paint_subtitle(p, r, a)
@@ -1512,6 +1524,12 @@ class CompactView:
             raw = list(WEATHER_DEFAULT_ITEMS)
         return [k for k in WEATHER_ITEM_IDS if k in raw]
 
+    def _paint_drop_hint(self, p: QtGui.QPainter, r: QtCore.QRectF, a: float):
+        """STATION_DRAG_HINT: 拖动文件时的灵动胶囊提示文案。"""
+        p.setFont(ui_font(16, W.DemiBold))
+        p.setPen(theme.text(0.98 * a))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self._drop_hint_text)
+
     def _paint_idle(self, p, r, a):
         cy = r.center().y()
         now = time.localtime()
@@ -1531,7 +1549,7 @@ class CompactView:
             p.drawText(QtCore.QRectF(x - tw, r.y(), tw + 2, r.height()), Qt.AlignmentFlag.AlignVCenter, temp)
             f = icon_font(13)
             if fam:
-                f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
+                f.setFamilies([fam, "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
             p.setFont(f)
             p.drawText(QtCore.QRectF(x - tw - 22, r.y(), 20, r.height()), Qt.AlignmentFlag.AlignCenter, glyph)
 

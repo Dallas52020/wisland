@@ -178,14 +178,32 @@ def _ui_param(key: str, default: float) -> float:
         return float(default)
 
 
-def frosted_card(p: QtGui.QPainter, r: QtCore.QRectF, rad: float, boost: float = 0.0) -> None:
+BIG_CARD_BASE = 160.0   # 音乐页播放卡的 160 逻辑画布，作为所有大卡片的圆角基准
+
+
+def big_card_radius(r: QtCore.QRectF) -> float:
+    """大卡片（12×12 格）圆角：与音乐页播放卡同一视觉弧度（160 逻辑画布 × ui.card_radius_large）。"""
+    return _ui_param("card_radius_large", 56.0) * (r.width() / BIG_CARD_BASE)
+
+
+def frosted_big_card(p: QtGui.QPainter, r: QtCore.QRectF, boost: float = 0.0) -> None:
+    """大卡片统一材质：圆角按 240/160 比例放大，其余与 frosted_card 完全一致。"""
+    rad = big_card_radius(r)
+    frosted_card(p, r, rad, boost=boost, fixed_radius=rad)
+
+
+def frosted_card(p: QtGui.QPainter, r: QtCore.QRectF, rad: float, boost: float = 0.0,
+                 fixed_radius: float | None = None) -> None:
     """# CARD_V3: 统一卡片材质——液态玻璃底 + 上黑下透渐变羽化 + 细镜边 + 顶/底高光带。
 
     # CARD_PARAM_TUNE: 外观参数都在 设置 → 外观 里可调（ui.card_*）：
     半径分两档（传入 >=52 视为大卡，40–51 视为正文卡），超椭圆指数 n，顶部压暗、渐隐终点，
     顶/底高光强度、高光线宽，镜边强度，玻璃底亮度。
+    fixed_radius 不为 None 时使用指定圆角，不读取卡片半径参数。
     """
-    if rad >= 52:
+    if fixed_radius is not None:
+        rad = float(fixed_radius)
+    elif rad >= 52:
         rad = _ui_param("card_radius_large", 56.0)
     elif rad >= 40:
         rad = _ui_param("card_radius_small", 48.0)
@@ -1207,9 +1225,9 @@ class TextEdit(QtWidgets.QPlainTextEdit):
         self._style()
 
     def _style(self):
-        # TRANS_CARD_COLOR: 底色与圆角和 LargeCard 统一（theme.card(1.6) / 20px）
+        # TRANS_BIG_CARD: 输入框放在翻译页大卡片内部，自身透明、由外层大卡片绘制材质与圆角
         self.setStyleSheet(
-            f"QPlainTextEdit{{background:{theme.qss_color(theme.card(1.6))};border:none;border-radius:{int(LargeCard.RADIUS)}px;"
+            f"QPlainTextEdit{{background:transparent;border:none;border-radius:0;"
             f"padding:{self._pad[0]}px {self._pad[1]}px;color:{theme.qss_color(theme.text())};"
             f"selection-background-color:rgba(79,140,255,120)}}"
             "QScrollBar:vertical{width:0}")

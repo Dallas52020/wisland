@@ -4,26 +4,98 @@
 
 <p align="center"><img src="docs/home.png" width="720"></p>
 
-> 个人开发版（灵动小鲸 / Whisland）。最新可下载的完整版本（含运行环境）见本仓库 Releases：
+> 个人开发版（灵动小鲸 / Whisland）。下载、版本与更新见本仓库 Releases：
 > https://github.com/Dallas52020/wisland/releases/latest
 
-## Windows 安装与卸载
+## 下载
 
-Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito/wisland/releases/latest) 下载 `wisland-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Wisland，实时字幕的语音模型在首次使用时下载。
+发布页：<https://github.com/Dallas52020/wisland/releases/latest>
 
-卸载时先从托盘右键菜单退出 Wisland，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 Wisland，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\Wisland`。
+每个版本提供**两个下载包**，以及一份**运行环境说明**。请先确认自己需要哪一个，避免下载错包：
+
+| 类别 | 文件名（以最新版为例） | 是否包含运行环境 | 适用对象 |
+| --- | --- | --- | --- |
+| **1. 完整安装包** | `Whisland_v1.9.0_20261226.zip`（约 240 MB） | ✅ 软件本体 + `runtime/`（便携 Python 3.12.10 64 位与全部依赖）+ `models/` | 第一次使用的新用户；电脑上没有 Python 的用户（推荐） |
+| **2. 软件本体包** | `Whisland_v1.9.0_20261226_software.zip`（约 50 MB） | ❌ 不含 `runtime/` 与 `models/`，仅含软件程序、资源文件、字体与必要配置示例 | 已经装过旧版/已有兼容运行环境的用户覆盖更新，或准备自己安装 Python 的用户 |
+| **3. 运行环境** | 不单独提供压缩包 | — | 完整安装包已内置；只下载软件本体包的用户需要准备运行环境，见下方「运行环境」 |
+
+**直接下载链接：**
+
+- 完整安装包（推荐新用户）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226.zip>
+- 软件本体包（不含运行环境）：<https://github.com/Dallas52020/wisland/releases/download/v1.9.0/Whisland_v1.9.0_20261226_software.zip>
+- 全部版本与历史附件：<https://github.com/Dallas52020/wisland/releases>
+
+> ⚠️ `*_software.zip` 不能单独启动：它里面没有 `runtime\pythonw.exe`，直接双击 `启动小鲸.bat` 会失败。新用户请下载「完整安装包」；已有运行环境的用户请参考下方「方式二：软件本体包」。
+
+### 运行环境（软件本体包含什么、需要什么）
+
+- **系统要求**：Windows 10 / 11 x64。
+- **Python 与依赖**：软件本体依赖 **Python 3.12（64 位，实测 3.12.10；最低 3.10）**，以及 `requirements.txt` 里的依赖：`PySide6-Essentials>=6.8`、`psutil`、`httpx`、`pycaw`、`comtypes`、`winrt-runtime` 及 `winrt-Windows-*`、`numpy`、`SoundCard`、`soxr`、`sherpa-onnx`、`huggingface-hub`、`fugashi`、`unidic-lite`、`genanki`。
+- **完整安装包**：已经把这些内容打包进 `runtime/` 目录（便携 Python 3.12.10 + 全部依赖），无需另外安装任何运行环境。
+- **只下载软件本体包时**，运行环境有两种准备方式：
+  1. **复用已有运行环境**：把软件本体包解压后，将内容覆盖到旧版完整包目录（保留 `config.json`、`data/`、`runtime/`、`models/`）；或把之前完整安装包里的 `runtime/`、`models/` 目录复制到软件本体包目录中，与 `启动小鲸.bat`、`run.pyw` 同级。
+  2. **自己安装 Python 运行环境**：安装 Python 3.12（64 位）<https://www.python.org/downloads/windows/>，安装时勾选 **Add python.exe to PATH**；解压软件本体包后双击 `setup.bat`，脚本会自动创建 `.venv` 并安装 `requirements.txt`（PyPI 无法访问时自动改用清华镜像）；完成后双击 `wisland.vbs` 启动（它会调用 `.venv` 里的 Python）。
+- **实时字幕模型**：不在任何压缩包内。第一次点「开始聆听」时自动下载日语识别模型（约 630 MB，可断点续传，连不上 Hugging Face 自动改用 hf-mirror）；也可以提前运行 `scripts\download_models.py` 下载。
+- **首次运行前的配置要求**：不需要手动创建文件。首次启动会在程序目录自动生成 `config.json`（配置）与 `data/`（日志、任务、剪贴板缓存、录屏等，日志位于 `data/wisland.log`）。所有设置都有默认值即可直接使用；翻译 / 实时字幕的中文翻译需要 DeepSeek API Key 时，右键灵动岛 →「编辑配置」，填写 `config.json → translate.api_key`（其余可选项见下方「可选设置」）。升级时这两个位置会被保留。
+
+## 安装与使用
+
+### 方式一：完整安装包（推荐）
+
+1. 下载 `Whisland_v1.9.0_20261226.zip`（约 240 MB）。
+2. 解压到路径中不含特殊字符的目录（例如 `D:\Wisland`）。
+3. 双击文件夹里的 **`启动小鲸.bat`**（使用内置 `runtime\pythonw.exe`，无控制台窗口）或 `wisland.vbs` 启动。
+4. 首次运行会自动生成 `config.json` 与 `data/`，无需其他配置。
+5. 可选：创建桌面与开始菜单快捷方式，在解压目录运行 `.\runtime\python.exe scripts\install_shortcuts.py`；开机自启：右键灵动岛 →「开机自启」。
+
+### 方式二：软件本体包（仅程序与资源，不含运行环境）
+
+仅适合**已有兼容运行环境**的用户或开发者：
+
+1. **已有旧版/完整包**：先从托盘右键退出小鲸，把 `Whisland_v1.9.0_20261226_software.zip` 解压后，将里面的文件覆盖到原程序目录（保留 `config.json`、`data/`、`runtime/`、`models/`），再双击 `启动小鲸.bat`。
+2. **全新自己搭环境**：安装 Python 3.12（64 位，勾选 Add python.exe to PATH）→ 解压软件本体包 → 双击 `setup.bat` 等待创建 `.venv` 并安装依赖 → 双击 `wisland.vbs` 启动。注意此方式请用 `wisland.vbs` 启动（它调用 `.venv`）；`启动小鲸.bat` 需要 `runtime/` 目录，只在完整安装包或已有运行环境时可用。
+3. 首次运行配置要求与完整安装包相同：自动生成 `config.json` 和 `data/`，API Key 等按需在配置中填写。
+
+### 包内目录结构
+
+完整安装包解压后（软件本体包 = 去掉 `runtime/` 和 `models/` 后的其余部分）：
+
+```text
+Wisland_v1.9.0_20261226/
+├─ 启动小鲸.bat          # 用内置 runtime/ 启动（完整安装包用）
+├─ wisland.vbs           # 用 .venv 启动（软件本体包 + setup.bat 用）
+├─ setup.bat             # 创建 .venv 并安装 requirements.txt（需要本机 Python 3.10+）
+├─ run.pyw               # 程序入口
+├─ requirements.txt      # Python 依赖清单（运行环境依赖）
+├─ config.example.json   # 配置示例（实际 config.json 首次运行自动生成）
+├─ runtime/              # 【仅完整安装包】便携 Python 3.12.10 + 全部依赖
+├─ models/               # 【仅完整安装包】语音识别模型目录（模型首次使用时下载）
+├─ wisland/              # 软件本体：界面、页面与服务代码
+├─ assets/               # 图标与字体资源（含 assets/fonts 盈黑字体）
+├─ scripts/              # 发布、下载、快捷方式等维护脚本
+├─ docs/                 # 文档与效果图
+├─ packaging/            # Windows 安装器打包脚本
+├─ LICENSE / THIRD_PARTY_NOTICES.md / README.md
+└─ data/                 # 【运行时自动生成】日志、任务、剪贴板缓存、录制文件等
+```
+
+- **完整安装包** = 上表全部内容（含 `runtime/`、`models/`）。
+- **软件本体包** = 上表去掉 `runtime/`、`models/` 的全部内容。
+- `config.json` 与 `data/` 不在任何下载包中，首次运行自动创建，升级覆盖时不会丢失。
+
+### 卸载
+
+程序是绿色软件，先在托盘右键菜单退出小鲸，然后直接删除解压出的程序文件夹即可。卸载前如需保留设置、任务清单、单词本或模型，请先备份 `config.json`、`data/` 和 `models/`。
 
 ### 从源码运行
 
-1. 安装 **Python 3.10 或更新版本**：<https://www.python.org/downloads/windows/>
+1. 安装 **Python 3.12（64 位，最低 3.10）**：<https://www.python.org/downloads/windows/>
    （安装时勾选 **Add python.exe to PATH**）
-2. 下载本项目：右侧 **Releases** 里下载 `wisland-x.y.z.zip` 并解压
-   （或 `git clone https://github.com/AsamiAkito/wisland.git`）。
-   路径里最好不要有特殊字符。
-3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装依赖（PyPI 连不上时自动改用清华镜像），需要几分钟。
+2. 下载本项目源码（`git clone https://github.com/Dallas52020/wisland.git`），路径中不要有特殊字符。
+3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装 `requirements.txt`（PyPI 连不上时自动改用清华镜像），需要几分钟。
 4. 双击 **`wisland.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
 
-创建桌面与开始菜单快捷方式：在项目根目录运行 `.\runtime\python.exe scripts\install_shortcuts.py`（卸载源码版时加 `--remove` 可一并删除快捷方式）。
+创建桌面与开始菜单快捷方式：源码方式在项目根目录运行 `.\.venv\Scripts\python.exe scripts\install_shortcuts.py`（完整安装包使用 `.\runtime\python.exe scripts\install_shortcuts.py`）。
 
 ### 发布与更新（GitHub）
 
@@ -33,13 +105,20 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 .\runtime\python.exe scripts\release_github.py --message "本次更新要点"
 ```
 
-自动打包完整运行 ZIP（不含个人配置与数据）→ 提交并推送 main → 打 `whisland-YYYY-MM-DD` tag → 上传为 GitHub Release 附件。
+脚本会计算运行环境（`runtime/`、`models/`、`requirements.txt`）指纹并自动选择发布方式：
 
-下载最新完整版到当前目录并解压：
+- **环境未变化**：只构建并上传 `Whisland_<标签>_software.zip`（软件本体包，不含 `runtime/` 与 `models/`）和 `runtime_manifest.json`，不重复上传完整运行环境；完整安装包沿用 `runtime_manifest.json` 记录的基线版本（Release 说明与 README 会注明基线下载链接）。
+- **环境有变化**：同时构建并上传 `Whisland_<标签>_software.zip`（软件本体包）与 `Whisland_<标签>.zip`（完整安装包 = 软件本体 + `runtime/` + `models/`），并把该版本登记为新的运行环境基线。
+- 强制仅上传软件包用 `--software-only`；强制上传完整包用 `--full`；加 `--dry-run` 可只查看将采用的发布方式。发布标签示例：`--tag v1.9.0 --date 2026-12-26 --label v1.9.0_20261226`。
+- Release 说明会自动写入「完整安装包 / 软件本体包 / 运行环境」三类说明与首次运行要求，与 README 的「下载」章节保持一致。
+
+下载最新版：
 
 ```bat
 .\runtime\python.exe scripts\fetch_latest.py --dest . --extract
 ```
+
+脚本自动判断：目录已有 `runtime/` 时只下载最新软件包并覆盖；目录没有运行环境时，`--mode full`（或 auto 自动）会下载运行环境基线完整包并叠加最新软件包。`--mode software` 可只下载软件包；`--tag <tag>` 可指定预发布版本，`--dry-run` 只显示将下载的附件。
 
 开机自启：右键灵动岛 → 开机自启。
 
@@ -49,7 +128,7 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 
 - **液态外形**：与屏幕边缘以表面张力相连；按住拖动会拉丝、断开，松手吸附到最近的边缘
 - **收起态**：时间天气 / 小形象 / 正在播放，滚轮切换；开始播放音乐时自动显示**滚动歌词**（加宽显示完整一句，右侧可直接播放 / 暂停）；实时字幕时上日语、下中文两行显示；新消息、音量、股票提醒以动画浮现
-- **极简细边**：右键灵动岛或托盘图标，勾选「收起时显示极简细边」。收起后在吸附边只留 4 个逻辑像素；使用「悬停展开」时，移到细边展开，移开自动收回。
+- **灵动岛样式**：在 设置 → 外观 → 灵动岛样式 或右键菜单中切换「吸附 / 悬浮 / 极简细边」。极简细边收起后只留 4 个逻辑像素；使用「悬停展开」时，移到细边展开，移开自动收回。
 - **小形象**：发光双眼，跟随鼠标，靠近时随机变换表情；按压会被挤歪
 - **音乐**：支持网易云音乐、QQ 音乐、Spotify 和浏览器。优先显示网易云带时间轴的歌词及翻译，未匹配到时从 LRCLIB 查找同步歌词。
 - **主页**：播放控制、展开方式、可穿透、静音、实时字幕、应用启动器
@@ -58,6 +137,8 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 - **天气**：多城市，逐小时与 5 天预报（默认 Open-Meteo，无需 Key）
 - **控制**：音量、亮度、WLAN、蓝牙（不读取 Wi-Fi 名称，因此不会触发 Windows 的位置访问）；检测到 Clash Verge 时显示代理控制
 - **剪贴板**：最近 10 条文字 / 图片，点击复制
+- **任务清单**：添加任务、勾选完成 / 取消完成、删除任务，数据保存在 `data/tasks.json`，页面高度随任务数量自动收放
+- **录屏、截屏与录音**：录屏按钮保存 MP4 到 `data/recordings/`；截屏可通过 `Ctrl+Alt+A`、右键菜单、工作台「截图」胶囊或录屏页截屏按钮启动；新增麦克风录音按钮，保存 16-bit PCM WAV 到 `data/recordings/`
 - **翻译**：日译中；实时字幕（系统声音 → 日语识别 → 翻译），滚轮上翻查看历史，点词查词，加入单词本并同步到 Anki
 - **用量**：查看 DeepSeek API 账户余额、Wisland 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
 - **主题**：深色 / 浅色 / 胭脂撞色 / 晴空渐变

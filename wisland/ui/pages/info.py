@@ -11,7 +11,7 @@ from ..anim import clamp
 from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
-                       Sparkline, Themed, frosted_card, glass_surface, hbox, painter, vbox)
+                       Sparkline, Themed, frosted_card, frosted_big_card, glass_surface, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -24,109 +24,100 @@ def _pct_color(pct):
     return theme.up() if pct > 0 else theme.down()
 
 
-class StockList(QtWidgets.QWidget, Themed):
-    picked = QtCore.Signal(dict)
-    menu_requested = QtCore.Signal(dict)
-    ROW = 36
-
-    def __init__(self, parent=None):
+class StockChip(Hoverable):
+    """自选股票胶囊：宽 6 格 × 高 2 格（与天气城市胶囊同单位），名称 + 涨跌幅。"""
+    def __init__(self, row: dict, parent=None):
         super().__init__(parent)
-        self.rows: list[dict] = []
-        self.sel = None
-        self.hover = -1
-        self.setMouseTracking(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hook_theme()
+        self.row = dict(row or {})
+        self.selected = False
+        st = self._step()
+        self.setFixedSize(st * 6, st * 2)
+        self._tip()
 
-    def set_rows(self, rows):
-        self.rows = rows
-        self.setFixedHeight(max(40, len(rows) * self.ROW))
+    @staticmethod
+    def _step() -> int:
+        try:
+            return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
+        except Exception:  # noqa: BLE001
+            return 20
+
+    def _tip(self):
+        r = self.row
+        self.setToolTip(f"{r.get('name') or r.get('code') or ''}  {r.get('code', '')}".strip())
+
+    def set_row(self, row: dict):
+        self.row = dict(row or {})
+        self._tip()
         self.update()
-
-    def mouseMoveEvent(self, e):
-        i = int(e.position().y() // self.ROW)
-        if i != self.hover:
-            self.hover = i
-            self.update()
-
-    def leaveEvent(self, e):
-        self.hover = -1
-        self.update()
-
-    def mouseReleaseEvent(self, e):
-        i = int(e.position().y() // self.ROW)
-        if e.button() == Qt.MouseButton.RightButton:
-            if 0 <= i < len(self.rows):
-                self.menu_requested.emit(self.rows[i])
-            return
-        if 0 <= i < len(self.rows):
-            self.sel = self.rows[i].get("code")
-            self.picked.emit(self.rows[i])
-            self.update()
 
     def paintEvent(self, e):
         p = painter(self)
-        if not self.rows:
-            p.setFont(ui_font(12))
-            p.setPen(theme.text3())
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "自选为空，点右上角 + 添加")
-            return
-        w = self.width()
-        for i, s in enumerate(self.rows):
-            y = i * self.ROW
-            r = QtCore.QRectF(0, y + 1, w, self.ROW - 2)
-            if i == self.hover or s.get("code") == self.sel:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(theme.hover() if i == self.hover else theme.card(0.8))
-                p.drawRoundedRect(r, 12, 12)
-            p.setFont(ui_font(13, W.Medium))
-            p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(12, y, 150, self.ROW), Qt.AlignmentFlag.AlignVCenter, s.get("name") or s.get("code"))
-            p.setFont(ui_font(10.5, num=True))
-            p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(150, y, 120, self.ROW), Qt.AlignmentFlag.AlignVCenter, s.get("code", ""))
-            price, pct = s.get("price"), s.get("pct")
-            p.setFont(ui_font(13.5, W.DemiBold, num=True))
-            p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(w - 210, y, 110, self.ROW), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                       "--" if price is None else (f"{price:.3f}" if price < 10 else f"{price:.2f}"))
-            # 涨跌幅胶囊
-            pr = QtCore.QRectF(w - 88, y + 7, 78, self.ROW - 14)
-            col = _pct_color(pct)
-            bg = QtGui.QColor(col)
-            bg.setAlpha(46)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.selected:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(pr, pr.height() / 2, pr.height() / 2)
-            p.setPen(col)
-            p.setFont(ui_font(12.5, W.DemiBold, num=True))
-            p.drawText(pr, Qt.AlignmentFlag.AlignCenter, "--" if pct is None else f"{pct:+.2f}%")
+            p.setBrush(theme.active_pill())
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        elif self._hover.x > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        row = self.row
+        name = str(row.get("name") or row.get("code") or "")
+        pct = row.get("pct")
+        ptxt = "--" if pct is None else f"{pct:+.2f}%"
+        tf = ui_font(11, W.Medium, num=True)
+        fm_t = QtGui.QFontMetrics(tf)
+        tw = fm_t.horizontalAdvance(ptxt)
+        nf = ui_font(12, W.DemiBold)
+        fm = QtGui.QFontMetrics(nf)
+        x = r.x() + 9
+        right = r.right() - 8
+        name_w = max(10, int(right - tw - 4 - x))
+        p.setFont(nf)
+        p.setPen(theme.pill_text() if self.selected else theme.text(0.88))
+        p.drawText(QtCore.QRectF(x, r.y(), name_w, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(name, Qt.TextElideMode.ElideRight, name_w))
+        p.setFont(tf)
+        p.setPen(_pct_color(pct))
+        p.drawText(QtCore.QRectF(right - tw, r.y(), tw + 2, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, ptxt)
 
 
-class MarketCard(Hoverable):
-    """市场总览卡：7×7 格（140×140 @ step20），液态玻璃底。"""
-
-    def __init__(self, key: str, name: str, parent=None):
+class StockCard(Hoverable):
+    """股票大卡：12×12 格（240×240 @ step20）。kind = quote / minute / market。"""
+    def __init__(self, kind: str, parent=None):
         super().__init__(parent)
-        self.key, self.name = key, name
-        self.active = False
-        self.count = 0
-        self.avg = None
-        self.up = 0
-        self.down = 0
+        self.kind = kind
+        self.d: dict | None = None
+        self.pts: list[float] = []
+        self.prev = None
+        self.market_name = ""
+        self.market_rows: list[dict] = []
+        self.status = ""
 
-    def set_summary(self, rows):
-        self.count = len(rows)
-        pcts = [r.get("pct") for r in rows if r.get("pct") is not None]
-        self.avg = (sum(pcts) / len(pcts)) if pcts else None
-        self.up = sum(1 for p in pcts if p > 0)
-        self.down = sum(1 for p in pcts if p < 0)
+    def set_quote(self, d: dict | None):
+        self.d = dict(d) if d else None
         self.update()
 
-    def set_active(self, on: bool):
-        if self.active != on:
-            self.active = on
-            self.update()
+    def set_minute(self, pts, prev):
+        self.pts = [float(x) for x in (pts or []) if x is not None]
+        self.prev = prev
+        self.update()
+
+    def set_market(self, name: str, rows, status: str = ""):
+        self.market_name = name
+        self.market_rows = [dict(x) for x in (rows or [])]
+        self.status = status
+        self.update()
+
+    @staticmethod
+    def _price_txt(v) -> str:
+        if v is None:
+            return "--"
+        return f"{v:.3f}" if abs(v) < 10 else f"{v:.2f}"
 
     def paintEvent(self, e):
         p = painter(self)
@@ -135,168 +126,360 @@ class MarketCard(Hoverable):
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        frosted_card(p, r, 56.0, boost=0.18 * self._hover.x + (0.08 if self.active else 0.0))
-        # STOCK_CARDS_3x7: 顶行市场名 + 家数
-        p.setFont(ui_font(12.5, W.DemiBold))
-        p.setPen(theme.text() if self.active else theme.text(0.86))
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 14, r.width() - 32, 18),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.name)
-        p.setFont(ui_font(10.5))
+        frosted_big_card(p, r, boost=0.12 * self._hover.x)
+        k = r.height() / 200.0
+        title = {"quote": "当前", "minute": "分时", "market": "市场"}.get(self.kind, "")
+        p.setFont(ui_font(13 * k))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 14, r.width() - 32, 18),
-                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{self.count}只")
-        # 平均涨跌
-        p.setFont(ui_font(25, W.Bold, num=True))
-        p.setPen(_pct_color(self.avg))
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 40, r.width(), 34), Qt.AlignmentFlag.AlignCenter,
-                   "--" if self.avg is None else f"{self.avg:+.2f}%")
-        # 涨跌家数
-        p.setFont(ui_font(10.5))
-        p.setPen(theme.text2())
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 80, r.width(), 16), Qt.AlignmentFlag.AlignCenter,
-                   f"涨 {self.up} · 跌 {self.down}")
-        # 底部涨跌条
-        bw = max(0.0, r.width() - 32.0)
-        bx, by = r.x() + 16.0, r.y() + r.height() - 26.0
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 16 * k, r.width() - 48 * k, 20 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
+        if self.kind == "quote":
+            self._paint_quote(p, r, k)
+        elif self.kind == "minute":
+            self._paint_minute(p, r, k)
+        else:
+            self._paint_market(p, r, k)
+
+    def _paint_quote(self, p, r, k):
+        d = self.d
+        if not d:
+            p.setFont(ui_font(13 * k))
+            p.setPen(theme.text3())
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "添加自选后查看行情")
+            return
+        from ...services.stocks import market_of
+        code = str(d.get("code") or "")
+        mkt = {"a": "A股", "hk": "港股", "us": "美股"}.get(market_of(code), "") if code else ""
+        sub = f"{mkt} · {code}" if mkt else code
+        p.setFont(ui_font(11.5 * k))
+        p.setPen(theme.text3())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 16 * k, r.width() - 48 * k, 20 * k),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, sub)
+        name = str(d.get("name") or code)
+        nf = ui_font(16 * k, W.DemiBold)
+        p.setFont(nf)
+        p.setPen(theme.text(0.95))
+        nw = r.width() - 48 * k
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 42 * k, nw, 24 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   QtGui.QFontMetrics(nf).elidedText(name, Qt.TextElideMode.ElideRight, int(nw)))
+        p.setFont(ui_font(42 * k, W.Light, num=True))
+        p.setPen(theme.text())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 66 * k, nw, 54 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._price_txt(d.get("price")))
+        pct, chg = d.get("pct"), d.get("chg")
+        ptxt = "--" if pct is None else f"{pct:+.2f}%"
+        p.setFont(ui_font(15 * k, W.DemiBold, num=True))
+        p.setPen(_pct_color(pct))
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 120 * k, 120 * k, 22 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ptxt)
+        if chg is not None:
+            pw = QtGui.QFontMetrics(p.font()).horizontalAdvance(ptxt)
+            p.setFont(ui_font(12 * k, num=True))
+            p.setPen(theme.text2())
+            p.drawText(QtCore.QRectF(r.x() + 24 * k + pw + 10 * k, r.y() + 120 * k, nw - pw, 22 * k),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{chg:+.2f}")
+        stats = [("今开", d.get("open")), ("最高", d.get("high")), ("最低", d.get("low")), ("昨收", d.get("prev_close"))]
+        cw = (r.width() - 48 * k) / 2.0
+        for i, (lab, val) in enumerate(stats):
+            cx = r.x() + 24 * k + (i % 2) * cw
+            cy = r.bottom() - 50 * k + (i // 2) * 22 * k
+            p.setFont(ui_font(10.5 * k))
+            p.setPen(theme.text3())
+            p.drawText(QtCore.QRectF(cx, cy, 44 * k, 18 * k),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lab)
+            p.setFont(ui_font(11.5 * k, num=True))
+            p.setPen(theme.text(0.9))
+            p.drawText(QtCore.QRectF(cx, cy, cw - 12 * k, 18 * k),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._price_txt(val))
+
+    def _paint_minute(self, p, r, k):
+        pts = self.pts
+        base = self.prev
+        if len(pts) >= 2 and base is not None:
+            p.setFont(ui_font(11.5 * k, num=True))
+            p.setPen(theme.text3())
+            p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 16 * k, r.width() - 48 * k, 20 * k),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       f"高 {max(pts):.2f}  低 {min(pts):.2f}")
+        area = QtCore.QRectF(r.x() + 24 * k, r.y() + 54 * k, r.width() - 48 * k, r.height() - 54 * k - 40 * k)
+        if len(pts) < 2:
+            p.setFont(ui_font(13 * k))
+            p.setPen(theme.text3())
+            p.drawText(area, Qt.AlignmentFlag.AlignCenter, "暂无分时数据")
+            return
+        vals = list(pts)
+        ref = [v for v in vals + ([base] if base is not None else []) if v is not None]
+        lo, hi = min(ref), max(ref)
+        span = max(1e-9, hi - lo)
+        lo -= span * 0.08
+        hi += span * 0.08
+        span = max(1e-9, hi - lo)
+        n = len(vals)
+
+        def px(i):
+            return area.x() + area.width() * i / max(1, n - 1)
+
+        def py(v):
+            return area.bottom() - (v - lo) / span * area.height()
+
+        col = _pct_color((vals[-1] - base) if base is not None else None)
+        if base is None and not col.alpha():
+            col = theme.text(0.8)
+        if base is None:
+            col = theme.text(0.8)
+        pts_q = [QtCore.QPointF(px(i), py(v)) for i, v in enumerate(vals)]
+        path = QtGui.QPainterPath(pts_q[0])
+        for q in pts_q[1:]:
+            path.lineTo(q)
+        fill = QtGui.QPainterPath(path)
+        fill.lineTo(area.right(), area.bottom())
+        fill.lineTo(area.left(), area.bottom())
+        fill.closeSubpath()
+        g = QtGui.QLinearGradient(0, area.top(), 0, area.bottom())
+        c1 = QtGui.QColor(col)
+        c1.setAlpha(70)
+        c2 = QtGui.QColor(col)
+        c2.setAlpha(0)
+        g.setColorAt(0, c1)
+        g.setColorAt(1, c2)
+        p.fillPath(fill, g)
+        if base is not None:
+            by = py(base)
+            pen = QtGui.QPen(theme.text3(), 1.2 * k, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(area.left(), by), QtCore.QPointF(area.right(), by))
+        p.setPen(QtGui.QPen(col, 2.0 * k, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.hover())
-        p.drawRoundedRect(QtCore.QRectF(bx, by, bw, 4.0), 2.0, 2.0)
-        tot = max(1, self.up + self.down)
-        fw = bw * (self.up / tot) if self.up else 0.0
+        p.setBrush(col)
+        p.drawEllipse(pts_q[-1], 3.4 * k, 3.4 * k)
+
+    def _paint_market(self, p, r, k):
+        p.setFont(ui_font(12 * k))
+        p.setPen(theme.text2())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 16 * k, r.width() - 48 * k, 20 * k),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self.market_name or "A股")
+        rows = self.market_rows
+        pcts = [x.get("pct") for x in rows if x.get("pct") is not None]
+        avg = (sum(pcts) / len(pcts)) if pcts else None
+        up = sum(1 for v in pcts if v > 0)
+        down = sum(1 for v in pcts if v < 0)
+        p.setFont(ui_font(38 * k, W.Bold, num=True))
+        p.setPen(_pct_color(avg))
+        p.drawText(QtCore.QRectF(r.x(), r.y() + 66 * k, r.width(), 50 * k), Qt.AlignmentFlag.AlignCenter,
+                   "--" if avg is None else f"{avg:+.2f}%")
+        p.setFont(ui_font(12.5 * k))
+        p.setPen(theme.text2())
+        p.drawText(QtCore.QRectF(r.x(), r.y() + 120 * k, r.width(), 22 * k), Qt.AlignmentFlag.AlignCenter,
+                   f"共 {len(rows)} 只 · 涨 {up} · 跌 {down}" if rows else "暂无自选")
+        if self.status:
+            p.setFont(ui_font(11.5 * k))
+            p.setPen(theme.text3())
+            p.drawText(QtCore.QRectF(r.x(), r.y() + 148 * k, r.width(), 18 * k),
+                       Qt.AlignmentFlag.AlignCenter, self.status)
+        bw = max(0.0, r.width() - 48 * k)
+        bx, by = r.x() + 24 * k, r.bottom() - 34 * k
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.track())
+        p.drawRoundedRect(QtCore.QRectF(bx, by, bw, 5 * k), 2.5 * k, 2.5 * k)
+        tot = max(1, up + down)
+        fw = bw * (up / tot) if up else 0.0
         if fw > 0.5:
             p.setBrush(theme.up())
-            p.drawRoundedRect(QtCore.QRectF(bx, by, fw, 4.0), 2.0, 2.0)
+            p.drawRoundedRect(QtCore.QRectF(bx, by, min(bw, fw), 5 * k), 2.5 * k, 2.5 * k)
 
 
 class StocksPage(Page):
-    key, glyph, title, height = "stock", G.STOCK, "股票", 440
-    auto_fit = True  # CARD_FIT
+    key, glyph, title, height = "stock", G.STOCK, "股票", 240
+    auto_fit = True
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self.data: dict = {}
-        self.market = "a"
-        self.seg = Segmented([n for _, n in MARKETS])
-        self.seg.setFixedWidth(180)
-        self.seg.changed.connect(self._market)
-        self.status = Label("", 11.5, level=3, align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.add_btn = IconButton(G.ADD, 28, 12, "添加自选（代码 / 名称 / 拼音）")
+        self.rows: list[dict] = []
+        self.chips: list[StockChip] = []
+        self.sel_code: str | None = None
+        self._minute_pts: list[float] = []
+        self._minute_prev = None
+        self._minute_seq = 0
+        _st = self._grid_step()
+        self.add_btn = CityAddButton("添加自选", parent=self)
         self.add_btn.clicked.connect(self._start_add)
-        self.add_edit = LineEdit("代码 / 名称 / 拼音，回车搜索")
-        self.add_edit.setFixedWidth(220)
-        self.add_edit.setFixedHeight(30)
+        self.add_edit = LineEdit("代码 / 名称 / 拼音", parent=self)
         self.add_edit.hide()
         self.add_edit.focus_wanted.connect(self.want_focus)
         self.add_edit.returnPressed.connect(self._do_search)
         self.add_edit.installEventFilter(self)
-        # 分时卡片
-        self.detail = Card(radius=48)
-        self.d_name = Label("", 13, W.DemiBold)
-        self.d_price = Label("", 13, W.DemiBold, num=True, align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.spark = Sparkline()
-        self.spark.setFixedHeight(56)
-        self.detail.setLayout(vbox(hbox(self.d_name, self.d_price), self.spark, spacing=2, margins=(12, 8, 12, 8)))
-        self.detail.hide()
-        self.list = StockList()
-        self.list.picked.connect(self._pick)
-        self.list.menu_requested.connect(self._row_menu)
-        sc = ScrollArea()
-        self.sc = sc  # CONTENT_FIT_SCROLL: 列表高度随行数伸缩
-        lay = QtWidgets.QVBoxLayout(sc.inner)
-        lay.setContentsMargins(0, 0, 4, 0)
-        lay.addWidget(self.list)
-        lay.addStretch(1)
-        self.err = Label("", 12, level=2, align=Qt.AlignmentFlag.AlignCenter)
-        self.err.hide()
-        # STOCK_CARDS_3x7: 三张市场卡片取代原分段控件
-        self.cards = {k: MarketCard(k, n) for k, n in MARKETS}
-        for k, c in self.cards.items():
-            c.clicked.connect(lambda k=k: self._select(k))
-        _cl = [self.cards[k] for k, _ in MARKETS]
-        self.cards_row = hbox(_cl[0], self._grid_step(), _cl[1], self._grid_step(), _cl[2], None, spacing=0)
-        self.seg.hide()
-        self.seg.setParent(self)  # STRAY_TOPLEVEL: 已被三张市场卡片取代，挂回页面避免成为无主顶层窗口
-        # CONTENT_FIT_SCROLL: 滚动区不再拉伸占满，页面高度由内容决定
-        self.setLayout(vbox(self.cards_row,
-                            hbox(None, self.add_edit, self.status, self.add_btn, spacing=6),
-                            self.detail, self.err, self.sc, None, spacing=8))
-        self._fit_list()
-
-    def _market(self, i):
-        self.market = MARKETS[i][0]
-        self.detail.hide()
-        self.list.sel = None
-        self._render()
-        self.schedule_fit()
-    def _select(self, key: str):
-        i = [k for k, _ in MARKETS].index(key)
-        self.seg.set_index(i)
-        self._market(i)
+        self.refresh_btn = IconButton(G.REFRESH, _st * 3, max(12, round(_st * 0.8)), "刷新", parent=self)
+        self.refresh_btn.GROW = 0.0
+        self.refresh_btn.clicked.connect(lambda: ctx.stocks.refresh())
+        self.msg = Label("", 11.5, level=3, parent=self)
+        self.msg.hide()
+        self.cards = {"quote": StockCard("quote", self), "minute": StockCard("minute", self),
+                      "market": StockCard("market", self)}
+        self._place_layout()
 
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
 
+    def _bounds_cols(self, st: int) -> tuple[int, int]:
+        w = 0
+        if self.island is not None:
+            try:
+                w = int(self.island.expand_width()) - 24
+            except Exception:  # noqa: BLE001
+                w = 0
+        if w < 200:
+            try:
+                w = max(200, int(cfg.get("island.expand_width", 660)) - 24)
+            except Exception:  # noqa: BLE001
+                w = 796
+        ox = max(0, st - 12)
+        cols_cells = max(1, (w - 2 * ox) // st)
+        return max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS), ox
+
+    def _place_layout(self):
+        """STOCK_GRID: 左侧纵向自选胶囊列 + 右侧三张 12×12 大卡片，全部对齐网格。"""
+        st = self._grid_step()
+        pitch = BIG_PITCH_CELLS * st
+        cols, ox = self._bounds_cols(st)
+        btn = st * 3
+        ipx = max(12, round(st * 0.8))
+        if self.refresh_btn.width() != btn or self.refresh_btn.height() != btn:
+            self.refresh_btn.setFixedSize(btn, btn)
+        self.refresh_btn.icon_px = ipx
+        lw = st * 6
+        cw = st * 12
+        gap = st
+        chip_pitch = st * 2 + gap
+        for i, c in enumerate(self.chips):
+            c.setFixedSize(lw, st * 2)
+            c.move(ox, i * chip_pitch)
+            c.show()
+            c.raise_()
+        add_y = len(self.chips) * chip_pitch
+        self.add_btn.setFixedSize(lw, st * 2)
+        self.add_btn.move(ox, add_y)
+        self.add_btn.raise_()
+        self.add_edit.setFixedSize(lw, st * 2)
+        self.add_edit.set_radius(st)
+        self.add_edit.move(ox, add_y)
+        self.add_edit.raise_()
+        x0 = ox + lw + gap
+        fit_gap = gap if (x0 + 3 * cw + 2 * gap) <= self.width() - gap else 0
+        for i, key in enumerate(("quote", "minute", "market")):
+            c = self.cards[key]
+            c.setFixedSize(cw, cw)
+            c.move(x0 + i * (cw + fit_gap), 0)
+        ref_x = ox + (cols - 1) * pitch
+        self.refresh_btn.move(ref_x, 0)
+        self.refresh_btn.raise_()
+        self.msg.setGeometry(x0, cw + gap, st * 26, st)
+        content_bottom = max(cw, add_y + st * 2)
+        if self.msg.isVisible():
+            content_bottom = max(content_bottom, cw + gap + st)
+        self.set_height(content_bottom)
+
+    def _show_msg(self, text: str):
+        self.msg.setText(text or "")
+        self.msg.setVisible(bool(text))
+        self._place_layout()
+
     def showEvent(self, e):
         super().showEvent(e)
-        QtCore.QTimer.singleShot(0, self._snap_grid)
+        QtCore.QTimer.singleShot(0, self._place_layout)
 
-    def _snap_grid(self):
-        """三张市场卡片：7×7 格、间距 1 格、左 1 格 / 上 4 格。"""
-        step = self._grid_step()
-        w, h = step * 7, step * 7
-        for c in self.cards.values():
-            if c.width() != w or c.height() != h:
-                c.setFixedSize(w, h)
-        self.cards_row.setSpacing(0)
-        target = getattr(self, "island", None)
-        target = target.content if target is not None else self.window()
-        if target is None:
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_layout()
+
+    def on_show(self):
+        super().on_show()
+        self._place_layout()
+        self._render()
+
+    def _sync_chips(self, rows: list[dict]):
+        codes = [str(r.get("code") or "") for r in rows]
+        old = [str(c.row.get("code") or "") for c in self.chips]
+        if codes != old:
+            for c in self.chips:
+                c.setParent(None)
+                c.deleteLater()
+            self.chips = []
+            for r in rows:
+                c = StockChip(r, self)
+                code = str(r.get("code") or "")
+                c.clicked.connect(lambda code=code: self.select(code))
+                c.right_clicked.connect(lambda r=r: self._row_menu(r))
+                self.chips.append(c)
+        else:
+            for c, r in zip(self.chips, rows):
+                c.set_row(r)
+        self._place_layout()
+
+    def select(self, code: str):
+        if not code:
             return
-        # STOCK_CARDS_SNAP2: 用页面在 content 里的偏移直接算边距，保证卡片左上恰好 (1 格, 4 格)
-        QtWidgets.QApplication.processEvents()
-        po = self.mapTo(target, QtCore.QPoint(0, 0))
-        want_x = max(0, step - po.x())
-        want_y = max(0, step * 4 - po.y())
-        lay = self.layout()
-        m = lay.contentsMargins()
-        lay.setContentsMargins(want_x, want_y, m.right(), m.bottom())
-        QtWidgets.QApplication.processEvents()
+        self.sel_code = code
+        for c in self.chips:
+            c.selected = (str(c.row.get("code") or "") == code)
+            c.update()
+        self._update_cards()
+        self._request_minute(code)
+        if self.data and self.data.get("error"):
+            self._show_msg(self.data.get("error") or "")
+        else:
+            self._show_msg("")
 
-    def _fit_list(self):
-        """CONTENT_FIT_SCROLL: 列表区高度按行数计算（上限约 8 行，超出在列表内滚动）。"""
-        step = self._grid_step()
-        rows_h = max(40, len(self.list.rows) * StockList.ROW)
-        cap = step * 14
-        h = min(rows_h, cap)
-        if self.sc.height() != h:
-            self.sc.setFixedHeight(h)
+    def _update_cards(self):
+        row = next((r for r in self.rows if str(r.get("code") or "") == self.sel_code), None)
+        self.cards["quote"].set_quote(row)
+        d = self.data or {}
+        markets = d.get("markets") or {}
+        mkt = "a"
+        if row is not None:
+            from ...services.stocks import market_of
+            mkt = market_of(str(row.get("code") or ""))
+        mname = {"a": "A股", "hk": "港股", "us": "美股"}.get(mkt, "A股")
+        status = (d.get("status") or {}).get(mkt, "")
+        t = d.get("time")
+        ts = dt.datetime.fromtimestamp(t).strftime("%H:%M:%S") if isinstance(t, (int, float)) else (t or "")
+        self.cards["market"].set_market(mname, markets.get(mkt) or [], f"{status}  {ts}".strip())
 
-    def _pick(self, s):
-        self.d_name.setText(s.get("name") or s.get("code"))
-        pct = s.get("pct")
-        self.d_price.setText(f"{s.get('price') or '--'}   {pct:+.2f}%" if pct is not None else "--")
-        self.d_price.set_color(_pct_color(pct))
-        self.detail.show()
-        self.schedule_fit()
-        code = s.get("code")
-        prev = s.get("prev_close")
-        self.ctx.stocks.minute(code, lambda pts, prev=prev: self._minute(code, pts, prev))
+    def _request_minute(self, code: str):
+        self._minute_seq += 1
+        seq = self._minute_seq
+        row = next((r for r in self.rows if str(r.get("code") or "") == code), None)
+        prev = row.get("prev_close") if row else None
+        self._minute_pts = []
+        self._minute_prev = prev
+        self.cards["minute"].set_minute([], prev)
+        if not code:
+            return
 
-    # ---------- 添加 / 删除自选 ----------
+        def cb(pts, prev2=prev):
+            if seq != self._minute_seq or code != self.sel_code:
+                return
+            self._minute_pts = list(pts or [])
+            self._minute_prev = prev2
+            self.cards["minute"].set_minute(self._minute_pts, prev2)
+
+        self.ctx.stocks.minute(code, cb)
+
     def _start_add(self):
         self.add_btn.hide()
-        self.status.hide()
         self.add_edit.clear()
         self.add_edit.show()
+        self._place_layout()
         self.want_focus()
         self.add_edit.setFocus()
-        self.schedule_fit()
 
     def _end_add(self):
         self.add_edit.hide()
         self.add_btn.show()
-        self.status.show()
-        self.schedule_fit()
+        self._show_msg("")
         if self.island is not None:
             self.island.release_focus()
 
@@ -305,14 +488,17 @@ class StocksPage(Page):
         if not q:
             self._end_add()
             return
+        self._show_msg(f"正在搜索 {q}…")
         self.ctx.stocks.search(q, self._results)
 
     def _results(self, items):
         from .system import styled_menu
         self._end_add()
-        m = styled_menu(self)
         if not items:
-            m.addAction("没有找到匹配的股票").setEnabled(False)
+            self._show_msg("没有找到匹配的股票")
+            QtCore.QTimer.singleShot(3000, lambda: self._show_msg("") if self.msg.text() == "没有找到匹配的股票" else None)
+            return
+        m = styled_menu(self)
         for it in items[:10]:
             a = m.addAction(f"{it['name']}    {it['code']}")
             a.triggered.connect(lambda _=False, c=it["code"]: self._add(c))
@@ -322,17 +508,18 @@ class StocksPage(Page):
         m.popup(QtGui.QCursor.pos())
 
     def _add(self, code):
-        from ...services.stocks import market_of
+        from ...services.stocks import norm_code
+        code = norm_code(code)
         self.ctx.stocks.add(code)
-        i = [k for k, _ in MARKETS].index(market_of(code))
-        self.seg.set_index(i)
-        self._market(i)
+        self.sel_code = code
+        self._show_msg("")
+        self._render()
 
     def _row_menu(self, row):
         from .system import styled_menu
         m = styled_menu(self)
-        m.addAction(f"从自选删除 {row.get('name') or row.get('code')}").triggered.connect(
-            lambda: self.ctx.stocks.remove(row.get("code", "")))
+        a = m.addAction(f"从自选删除 {row.get('name') or row.get('code')}")
+        a.triggered.connect(lambda _=False, c=row.get("code", ""): self.ctx.stocks.remove(c))
         if self.island:
             self.island.locks.add("menu")
             m.aboutToHide.connect(lambda: self.island.locks.discard("menu"))
@@ -344,14 +531,9 @@ class StocksPage(Page):
             return True
         if obj is self.add_edit and ev.type() == QtCore.QEvent.Type.FocusOut and not self.add_edit.text().strip():
             self._end_add()
+        if obj is self.add_edit and ev.type() == QtCore.QEvent.Type.Resize:
+            return False
         return False
-
-    def _minute(self, code, pts, prev):
-        if self.list.sel != code:
-            return
-        col = _pct_color((pts[-1] - prev) if pts and prev else 0)
-        self.spark.color = col
-        self.spark.set_values(pts, baseline=prev)
 
     def set_data(self, d: dict):
         self.data = d
@@ -360,28 +542,32 @@ class StocksPage(Page):
 
     def _render(self):
         d = self.data or {}
-        rows = (d.get("markets") or {}).get(self.market) or []
-        st = (d.get("status") or {}).get(self.market, "")
-        t = d.get("time")
-        ts = dt.datetime.fromtimestamp(t).strftime("%H:%M:%S") if isinstance(t, (int, float)) else (t or "")
-        self.status.setText(f"{st}  {ts}".strip())
-        if not d.get("ok") and d.get("error"):
-            self.err.setText(d["error"])
-            self.err.show()
-        else:
-            self.err.hide()
-        self.list.set_rows(rows)
-        self._fit_list()
-        self.schedule_fit()
-        # STOCK_CARDS_3x7: 同步三张卡片摘要
         markets = d.get("markets") or {}
-        for k, c in getattr(self, "cards", {}).items():
-            c.set_summary(markets.get(k) or [])
-            c.set_active(k == self.market)
-
-    def on_show(self):
-        super().on_show()
-        self._render()
+        lookup: dict[str, dict] = {}
+        for mrows in markets.values():
+            for r in (mrows or []):
+                lookup[str(r.get("code") or "").lower()] = r
+        codes = [str(c) for c in self.ctx.stocks.watchlist()]
+        rows = []
+        for code in codes:
+            r = lookup.get(code.lower())
+            rows.append(dict(r) if r is not None else {"code": code, "name": code,
+                                                      "price": None, "pct": None, "chg": None})
+        self.rows = rows
+        prev_sel = self.sel_code
+        if self.sel_code not in codes:
+            self.sel_code = codes[0] if codes else None
+        self._sync_chips(rows)
+        for c in self.chips:
+            c.selected = (str(c.row.get("code") or "") == self.sel_code)
+            c.update()
+        self._update_cards()
+        if self.sel_code and (self.sel_code != prev_sel or not self._minute_pts):
+            self._request_minute(self.sel_code)
+        if d.get("error"):
+            self._show_msg(d.get("error") or "")
+        else:
+            self._place_layout()
 
 
 # ======================================================================== 天气
@@ -400,7 +586,7 @@ class GlyphLabel(QtWidgets.QWidget, Themed):
     def paintEvent(self, e):
         p = painter(self)
         f = QtGui.QFont()
-        f.setFamilies([self.glyph[1], "Segoe Fluent Icons", "Segoe UI Symbol"])
+        f.setFamilies([self.glyph[1], "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
         f.setPixelSize(self.px)
         p.setFont(f)
         p.setPen(theme.text(0.9))
@@ -433,7 +619,7 @@ class Hourly(QtWidgets.QWidget, Themed):
                         else dt.datetime.fromtimestamp(it.get("time", 0))).strftime("%H时"))
             g, fam = weather_glyph(it.get("icon"))
             f = QtGui.QFont()
-            f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
+            f.setFamilies([fam, "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
             f.setPixelSize(19)
             p.setFont(f)
             p.setPen(theme.text(0.9))
@@ -480,7 +666,7 @@ class Daily(QtWidgets.QWidget, Themed):
             p.drawText(QtCore.QRectF(0, y, 44, rh), Qt.AlignmentFlag.AlignVCenter, name)
             g, fam = weather_glyph(it.get("icon"))
             f = QtGui.QFont()
-            f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
+            f.setFamilies([fam, "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
             f.setPixelSize(16)
             p.setFont(f)
             p.drawText(QtCore.QRectF(44, y, 26, rh), Qt.AlignmentFlag.AlignCenter, g)
@@ -505,7 +691,7 @@ class Daily(QtWidgets.QWidget, Themed):
 
 
 class CityChip(Hoverable):
-    """城市胶囊：名称 + 当前温度；选中时半透明白底；WEATHER_CHIP_H2: 高度 2 格（默认 40px）。"""
+    """城市胶囊：名称 + 当前温度；选中时半透明白底；WEATHER_CHIP_6x2: 宽 6 格 × 高 2 格。"""
     def __init__(self, idx: int, name: str, parent=None):
         super().__init__(parent)
         self.idx, self.name = idx, name
@@ -524,7 +710,7 @@ class CityChip(Hoverable):
 
     def _fit(self):
         st = self._step()
-        self.setFixedSize(st * 7, st * 2)   # 横向胶囊：宽 7 格 × 高 2 格
+        self.setFixedSize(st * 6, st * 2)   # 横向胶囊：宽 6 格 × 高 2 格
 
     def set_info(self, temp: str, glyph):
         self.temp, self.glyph = temp, glyph
@@ -546,7 +732,7 @@ class CityChip(Hoverable):
             p.setBrush(c)
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         f = QtGui.QFont()
-        f.setFamilies([self.glyph[1], "Segoe Fluent Icons", "Segoe UI Symbol"])
+        f.setFamilies([self.glyph[1], "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
         f.setPixelSize(14)
         p.setFont(f)
         p.setPen(theme.text(0.9))
@@ -557,18 +743,51 @@ class CityChip(Hoverable):
         tf = ui_font(12, W.Medium, num=True)
         fm_t = QtGui.QFontMetrics(tf)
         temp = self.temp or "--°"
+        temp_w = fm_t.horizontalAdvance(temp)
         x = r.x() + 30
-        name_w = max(20, int(r.right() - x - fm_t.horizontalAdvance(temp) - 12))
+        temp_right = r.right() - (14 if self.default else 10)
+        name_w = max(20, int(temp_right - temp_w - 8 - x))
         name = fm.elidedText(self.name, Qt.TextElideMode.ElideRight, name_w)
         p.drawText(QtCore.QRectF(x, r.y(), name_w, r.height()), Qt.AlignmentFlag.AlignVCenter, name)
-        x += fm.horizontalAdvance(name) + 6
         p.setFont(tf)
         p.setPen(theme.text2())
-        p.drawText(QtCore.QRectF(x, r.y(), 60, r.height()), Qt.AlignmentFlag.AlignVCenter, temp)
+        p.drawText(QtCore.QRectF(temp_right - temp_w, r.y(), temp_w + 2, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, temp)
         if self.default:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.on_color())
             p.drawEllipse(QtCore.QPointF(r.right() - 6, r.y() + 6), 2.5, 2.5)
+
+
+class CityAddButton(Hoverable):
+    """添加按钮：与左侧选择胶囊同单位，宽 6 格 × 高 2 格横向胶囊（天气 / 股票共用）。"""
+    GROW = 0.0
+
+    def __init__(self, text: str = "添加城市", parent=None):
+        super().__init__(parent)
+        self.text = text
+        st = CityChip._step()
+        self.setFixedSize(st * 6, st * 2)
+        self.setToolTip(text)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QtGui.QPen(theme.outline()))
+        p.setBrush(QtGui.QColor(theme.card(1.0 + 0.6 * self._hover.x)))
+        p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        f = ui_font(12.5, W.Medium)
+        p.setFont(f)
+        tw = QtGui.QFontMetrics(f).horizontalAdvance(self.text)
+        iw = 16
+        x = r.center().x() - (iw + 6 + tw) / 2.0
+        p.setFont(icon_font(iw))
+        p.setPen(theme.text(0.78 + 0.22 * clamp(self._hover.x, 0.0, 1.0)))
+        p.drawText(QtCore.QRectF(x, r.y(), iw, r.height()), Qt.AlignmentFlag.AlignCenter, G.ADD)
+        p.setFont(f)
+        p.setPen(theme.text2())
+        p.drawText(QtCore.QRectF(x + iw + 6, r.y(), tw + 4, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text)
 
 
 def _fmt_clock(ts, tz_off):
@@ -584,7 +803,7 @@ def _wind_dir(deg):
 
 
 class WeatherCard(Hoverable):
-    """天气卡：7×7 格（140×140 @ step20）。kind = now / hours / week。"""
+    """天气大卡：12×12 格（240×240 @ step20）。kind = now / hours / week。"""
 
     def __init__(self, kind: str, parent=None):
         super().__init__(parent)
@@ -604,57 +823,59 @@ class WeatherCard(Hoverable):
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        frosted_card(p, r, 56.0, boost=0.12 * self._hover.x)
+        frosted_big_card(p, r, boost=0.12 * self._hover.x)
         d = self.d
+        k = r.height() / 200.0
         if not d:
-            p.setFont(ui_font(11.5))
+            p.setFont(ui_font(13 * k))
             p.setPen(theme.text3())
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, "暂无")
             return
         title = {"now": "当前", "hours": "逐时", "week": "未来几天"}.get(self.kind, "")
-        p.setFont(ui_font(11))
+        p.setFont(ui_font(13 * k))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 12, r.width() - 32, 14),
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 18 * k, r.width() - 48 * k, 18 * k),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
         if self.kind == "now":
-            self._paint_now(p, r, d, weather_glyph)
+            self._paint_now(p, r, d, weather_glyph, k)
         elif self.kind == "hours":
-            self._paint_hours(p, r, d)
+            self._paint_hours(p, r, d, k)
         else:
-            self._paint_week(p, r, d)
+            self._paint_week(p, r, d, k)
 
-    def _paint_now(self, p, r, d, glyph_of):
+    def _paint_now(self, p, r, d, glyph_of, k):
         # # WEATHER_GHOST: weather_glyph 返回 (字符, 字体族)，必须拆开用，否则每帧抛 TypeError、卡片永远画不出来
         _g, _fam = glyph_of(d.get("icon"))
-        _gf = QtGui.QFont(str(_fam or ""))
-        _gf.setPixelSize(22)
+        _gf = QtGui.QFont()
+        _gf.setFamilies([str(_fam or ""), "Segoe Fluent Icons", "Segoe MDL2 Assets", "Segoe UI Symbol"])
+        _gf.setPixelSize(max(1, round(32 * k)))
         p.setFont(_gf)
         p.setPen(theme.text(0.92))
-        p.drawText(QtCore.QRectF(r.x() + 14, r.y() + 28, 30, 30), Qt.AlignmentFlag.AlignCenter, str(_g))
-        p.setFont(ui_font(34, W.Light, num=True))
+        p.drawText(QtCore.QRectF(r.x() + 20 * k, r.y() + 46 * k, 44 * k, 44 * k), Qt.AlignmentFlag.AlignCenter, str(_g))
+        p.setFont(ui_font(48 * k, W.Light, num=True))
         p.setPen(theme.text())
         t = d.get("temp")
-        p.drawText(QtCore.QRectF(r.x() + 46, r.y() + 26, r.width() - 60, 44),
+        p.drawText(QtCore.QRectF(r.x() + 66 * k, r.y() + 42 * k, r.width() - 88 * k, 62 * k),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    "--°" if t is None else f"{round(t)}°")
-        p.setFont(ui_font(11.5))
+        p.setFont(ui_font(14 * k))
         p.setPen(theme.text2())
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 74, r.width() - 32, 16),
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 108 * k, r.width() - 48 * k, 22 * k),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, d.get("desc", ""))
         lo, hi = d.get("temp_min"), d.get("temp_max")
         rng = ""
         if lo is not None and hi is not None:
             rng = f"{round(lo)}° / {round(hi)}°"
-        p.setFont(ui_font(11, num=True))
+        p.setFont(ui_font(13 * k, num=True))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 96, r.width() - 32, 16),
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 136 * k, r.width() - 48 * k, 20 * k),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, rng)
-        p.setFont(ui_font(10.5))
+        p.setFont(ui_font(12 * k))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(r.x() + 16, r.y() + r.height() - 26, r.width() - 32, 14),
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + r.height() - 34 * k, r.width() - 48 * k, 18 * k),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, d.get("name", ""))
 
-    def _paint_hours(self, p, r, d):
+    def _paint_hours(self, p, r, d, k):
         items = (d.get("hourly") or [])[:8]
         if not items:
             return
@@ -663,8 +884,8 @@ class WeatherCard(Hoverable):
             return
         lo, hi = min(temps), max(temps)
         span = max(1.0, hi - lo)
-        x0, x1 = r.x() + 18.0, r.right() - 18.0
-        y0, y1 = r.y() + 42.0, r.y() + r.height() - 34.0
+        x0, x1 = r.x() + 26.0 * k, r.right() - 26.0 * k
+        y0, y1 = r.y() + 62.0 * k, r.y() + r.height() - 48.0 * k
         n = len(items)
         pts = []
         for i, it in enumerate(items):
@@ -675,7 +896,7 @@ class WeatherCard(Hoverable):
             py = y1 - (y1 - y0) * ((v - lo) / span)
             pts.append(QtCore.QPointF(px, py))
         if len(pts) >= 2:
-            pen = QtGui.QPen(theme.text(0.55), 1.6)
+            pen = QtGui.QPen(theme.text(0.55), 2.2 * k)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -685,22 +906,24 @@ class WeatherCard(Hoverable):
             p.drawPath(path)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.text(0.85))
-            p.drawEllipse(pts[-1], 2.6, 2.6)
-        p.setFont(ui_font(12, W.DemiBold, num=True))
+            p.drawEllipse(pts[-1], 3.6 * k, 3.6 * k)
+        p.setFont(ui_font(14 * k, W.DemiBold, num=True))
         p.setPen(theme.text())
-        p.drawText(QtCore.QRectF(x0 - 4, r.y() + 30, 60, 16), Qt.AlignmentFlag.AlignLeft, f"{round(hi)}°")
-        p.setFont(ui_font(11, num=True))
+        p.drawText(QtCore.QRectF(x0 - 4.0 * k, r.y() + 40.0 * k, 70.0 * k, 20.0 * k),
+                   Qt.AlignmentFlag.AlignLeft, f"{round(hi)}°")
+        p.setFont(ui_font(12.5 * k, num=True))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(x0 - 4, r.y() + r.height() - 30, 60, 14), Qt.AlignmentFlag.AlignLeft, f"{round(lo)}°")
+        p.drawText(QtCore.QRectF(x0 - 4.0 * k, r.y() + r.height() - 42.0 * k, 70.0 * k, 18.0 * k),
+                   Qt.AlignmentFlag.AlignLeft, f"{round(lo)}°")
 
 # WEEK_FIX: 用 date 键生成今天/周X 标签
-    def _paint_week(self, p, r, d):
+    def _paint_week(self, p, r, d, k):
         import datetime as _dt
         items = (d.get("daily") or [])[:5]
         if not items:
-            p.setFont(ui_font(11))
+            p.setFont(ui_font(13 * k))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(r.x() + 16, r.y() + 44, r.width() - 32, 20),
+            p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 48 * k, r.width() - 48 * k, 24 * k),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        "暂无预报")
             return
@@ -719,31 +942,31 @@ class WeatherCard(Hoverable):
         lo = min(_vals) if _vals else 0.0
         hi = max(_vals) if _vals else 1.0
         span = max(1.0, float(hi - lo))
-        top = r.y() + 32.0
-        rowh = max(14.0, (r.height() - 32.0 - 10.0) / max(1, len(rows)))
-        bx0, bx1 = r.x() + 66.0, r.right() - 40.0
+        top = r.y() + 44.0 * k
+        rowh = max(20.0 * k, (r.height() - 44.0 * k - 16.0 * k) / max(1, len(rows)))
+        bx0, bx1 = r.x() + 96.0 * k, r.right() - 58.0 * k
         for i, (_lab, _mn, _mx) in enumerate(rows):
             y = top + i * rowh
-            p.setFont(ui_font(10.5))
+            p.setFont(ui_font(12.5 * k))
             p.setPen(theme.text2() if i == 0 else theme.text3())
-            p.drawText(QtCore.QRectF(r.x() + 12, y, 34, rowh),
+            p.drawText(QtCore.QRectF(r.x() + 18.0 * k, y, 46.0 * k, rowh),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, _lab)
-            p.setFont(ui_font(10.5, num=True))
+            p.setFont(ui_font(12.5 * k, num=True))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(r.x() + 42, y, 24, rowh),
+            p.drawText(QtCore.QRectF(r.x() + 58.0 * k, y, 32.0 * k, rowh),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        "--" if _mn is None else f"{round(_mn)}°")
             _a = bx0 + (bx1 - bx0) * ((lo if _mn is None else _mn) - lo) / span
             _b = bx0 + (bx1 - bx0) * ((lo if _mx is None else _mx) - lo) / span
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.text(0.14))
-            p.drawRoundedRect(QtCore.QRectF(bx0, y + rowh / 2 - 2.0, bx1 - bx0, 4.0), 2.0, 2.0)
+            p.drawRoundedRect(QtCore.QRectF(bx0, y + rowh / 2 - 2.5 * k, bx1 - bx0, 5.0 * k), 2.5 * k, 2.5 * k)
             p.setBrush(theme.text(0.72))
-            p.drawRoundedRect(QtCore.QRectF(_a, y + rowh / 2 - 2.0,
-                                           max(3.0, _b - _a), 4.0), 2.0, 2.0)
-            p.setFont(ui_font(10.5, W.DemiBold, num=True))
+            p.drawRoundedRect(QtCore.QRectF(_a, y + rowh / 2 - 2.5 * k,
+                                           max(3.0 * k, _b - _a), 5.0 * k), 2.5 * k, 2.5 * k)
+            p.setFont(ui_font(12.5 * k, W.DemiBold, num=True))
             p.setPen(theme.text(0.9))
-            p.drawText(QtCore.QRectF(r.right() - 38, y, 26, rowh),
+            p.drawText(QtCore.QRectF(r.right() - 52.0 * k, y, 36.0 * k, rowh),
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        "--" if _mx is None else f"{round(_mx)}°")
 
@@ -760,8 +983,8 @@ class WeatherPage(Page):
         _btn = _st * 3
         _ipx = max(12, round(_st * 0.8))
         # WEATHER_GRID: 顶部城市胶囊 / 添加 / 刷新、三张 7×7 卡片全部按大对齐单位绝对定位
-        # WEATHER_ADD_2x2: 本页“添加城市”按钮单独设为 2×2 格（默认 40×40）
-        self.add_btn = IconButton(G.ADD, _st * 2, max(12, round(_st * 0.75)), "添加城市", parent=self)
+        # WEATHER_ADD_6x2: 添加城市按钮与城市胶囊同单位（6×2 格横向胶囊）
+        self.add_btn = CityAddButton(parent=self)
         self.add_btn.GROW = 0.0  # WEATHER_ADD_NO_GROW: 悬停交互只提亮，不放大按钮
         self.add_btn.clicked.connect(self._start_add)
         self.add_edit = LineEdit("城市名", parent=self)
@@ -770,6 +993,7 @@ class WeatherPage(Page):
         self.add_edit.returnPressed.connect(self._do_add)
         self.add_edit.installEventFilter(self)
         self.refresh_btn = IconButton(G.REFRESH, _btn, _ipx, "刷新", parent=self)
+        self.refresh_btn.GROW = 0.0  # WEATHER_REFRESH_NO_GROW: 悬停只提亮，不放大
         self.refresh_btn.clicked.connect(lambda: ctx.weather.refresh())
         self.msg = Label("", 11.5, level=3, parent=self)
 
@@ -889,64 +1113,51 @@ class WeatherPage(Page):
         return max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS), ox
 
     def _place_layout(self):
-        """WEATHER_GRID: 天气页全部内容对齐网格并按大对齐单位（3×3 格 + 间隔 1 格）定位。"""
+        """WEATHER_GRID: 天气页左侧纵向城市胶囊列 + 右侧三张 10×10 大卡片，全部对齐网格。"""
         st = self._grid_step()
         pitch = BIG_PITCH_CELLS * st
         cols, ox = self._bounds_cols(st)
         btn = st * 3
         ipx = max(12, round(st * 0.8))
-        # WEATHER_ADD_2x2: 添加城市 2×2 格正圆按钮；刷新按钮保持 3×3 格
-        add_btn = st * 2
-        if self.add_btn.width() != add_btn or self.add_btn.height() != add_btn:
-            self.add_btn.setFixedSize(add_btn, add_btn)
-        self.add_btn.icon_px = max(12, round(st * 0.75))
         if self.refresh_btn.width() != btn or self.refresh_btn.height() != btn:
             self.refresh_btn.setFixedSize(btn, btn)
         self.refresh_btn.icon_px = ipx
-        # 城市胶囊：宽 7 格 × 高 2 格（2 个大单位宽），行内放不下自动换行；最右列留给刷新按钮
-        col, row = 0, 0
-        for c in self.chips:
-            c.setFixedSize(st * 7, st * 2)
-            if col + 2 > cols - 1:
-                col, row = 0, row + 1
-            c.move(ox + col * pitch, row * pitch)
+        cw = st * 12
+        gap = st
+        lw = st * 6
+        # 左侧纵向城市列：每枚胶囊 6×2 格，间距 1 格；添加按钮与输入框沿用同一单位
+        chip_pitch = st * 2 + gap
+        for i, c in enumerate(self.chips):
+            c.setFixedSize(lw, st * 2)
+            c.move(ox, i * chip_pitch)
             c.show()
             c.raise_()
-            col += 2
-        # 添加按钮紧跟最后一枚城市胶囊
-        if col + 1 > cols or (row == 0 and col >= cols - 1):
-            col, row = 0, row + 1
-        add_col, add_row = col, row
-        self.add_btn.move(ox + add_col * pitch, add_row * pitch)
+        add_y = len(self.chips) * chip_pitch
+        self.add_btn.setFixedSize(lw, st * 2)
+        self.add_btn.move(ox, add_y)
         self.add_btn.raise_()
-        self.add_edit.setFixedSize(st * 7, st * 2)
+        self.add_edit.setFixedSize(lw, st * 2)
         self.add_edit.set_radius(st)
-        self.add_edit.move(ox + add_col * pitch, add_row * pitch)
+        self.add_edit.move(ox, add_y)
         self.add_edit.raise_()
-        # 刷新按钮固定在最右大单位列第一行（3×3 正圆按钮）
-        ref_col = cols - 1
-        self.refresh_btn.move(ox + ref_col * pitch, 0)
-        self.refresh_btn.raise_()
-        # 状态文字放在添加按钮与刷新按钮之间的空位（对齐网格）
-        self.msg.setFixedHeight(st)
-        if add_row == 0 and add_col + 1 < ref_col:
-            x = ox + (add_col + 1) * pitch
-            right = ox + ref_col * pitch - st
-            self.msg.setGeometry(x, st, max(st, right - x), st)
-        else:
-            self.msg.setGeometry(ox, st, max(st * 4, (ref_col - 1) * pitch - st), st)
-        # 三张 7×7 天气卡片：大单位 (0/2/4, header_rows)，整体上移 1 格（WEATHER_CARDS_UP1）
-        header_rows = max(1, row + 1)
-        cards_y = header_rows * pitch - st
-        cw = st * 7
+        # WEATHER_ONE_ROW: 左侧城市列 + 三张 12×12 卡片统一一行；右侧空间不足 1 格间距时卡片紧贴排列
+        x0 = ox + lw + gap
+        fit_gap = gap if (x0 + 3 * cw + 2 * gap) <= self.width() - gap else 0
         for i, key in enumerate(("now", "hours", "week")):
             c = self.cards[key]
             c.setFixedSize(cw, cw)
-            c.move(ox + i * 2 * pitch, cards_y)
-        err_y = cards_y + cw + st
+            c.move(x0 + i * (cw + fit_gap), 0)
+        cards_bottom = cw
+        # 刷新按钮固定在右上角；状态文字在刷新按钮下方（对齐网格）
+        ref_x = ox + (cols - 1) * pitch
+        self.refresh_btn.move(ref_x, 0)
+        self.refresh_btn.raise_()
+        self.msg.setFixedHeight(st)
+        self.msg.setGeometry(ref_x, btn + st, st * 5, st)
+        # WEATHER_FIT: 页面高度取左侧城市列与右侧卡片底边的较大值
+        content_bottom = max(cards_bottom, add_y + st * 2)
+        err_y = content_bottom + st
         self.err.setGeometry(ox, err_y, max(st, (cols * BIG_PITCH_CELLS - 1) * st), st * 2)
-        # WEATHER_FIT: 页面高度严格贴到内容底边（卡片上移后同步缩短 1 格）
-        content_bottom = cards_y + cw
         if self.err.isVisible():
             content_bottom = max(content_bottom, err_y + st * 2)
         self.set_height(content_bottom)

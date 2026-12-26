@@ -32,6 +32,7 @@ class GridTile(Hoverable):
         self.tid = tid
         self.moved_cb = None
         self.drag_cb = None
+        self.clicked_cb = None
         self._drag_start = None
         self._drag_origin = None
         self._dragging = False
@@ -73,6 +74,8 @@ class GridTile(Hoverable):
                     self.moved_cb(self)
                 e.accept()
                 return
+            if self.clicked_cb is not None:
+                self.clicked_cb(self)
         super().mouseReleaseEvent(e)
 
     def paintEvent(self, e):
@@ -132,6 +135,12 @@ class GridPage(Page):
         """容器占几个大对齐单位：按钮 1×1，胶囊 2×1，卡片 2×2。"""
         return big_span(tile.units[0]), big_span(tile.units[1])
 
+    def _on_tile_clicked(self, tile: GridTile):
+        if tile.label == "截图":
+            fn = getattr(self.ctx, "start_screenshot", None)
+            if callable(fn):
+                fn()
+
     def _build(self):
         dots = [G.PLAY, G.MUSIC, G.CHECK, G.ADD, G.BELL, G.IMAGE, G.MONITOR, G.CHAT]
         caps = [(G.PULSE, "状态"), (G.CHAT, "对话"), (G.SNIP, "截图"), (G.BOLT, "快捷")]
@@ -142,7 +151,10 @@ class GridPage(Page):
         for i, g in enumerate(dots):
             self._tile(g, "", (3, 3), "按钮 3×3（正圆）· 可拖动", f"dot{i}", (i, 0))
         for i, (g, t) in enumerate(caps):
-            self._tile(g, t, (7, 3), "胶囊 3×7（横向）· 可拖动", f"cap{i}", (i * 2, 1))
+            tile = self._tile(g, t, (7, 3), "胶囊 3×7（横向）· 可拖动", f"cap{i}", (i * 2, 1))
+            if t == "截图":
+                tile.clicked_cb = self._on_tile_clicked
+                tile.setToolTip("截图 · Ctrl+Alt+A（拖动可调整位置）")
         for i, (g, t) in enumerate(cards):
             self._tile(g, t, (7, 7), "卡片 7×7（G2 圆角）· 可拖动", f"card{i}", (i * 2, 2))
 

@@ -26,7 +26,7 @@ FIELDS = ["Word", "Reading", "Meaning", "Sentence", "SentenceMeaning",
           "SentenceAudio", "Picture", "Source", "Notes"]
 
 CSS = """
-.card { font-family: "Hiragino Sans","Noto Sans CJK JP","Yu Gothic","Microsoft YaHei",sans-serif;
+.card { font-family: "M Ying Hei PRC","Hiragino Sans","Noto Sans CJK JP","Yu Gothic","Microsoft YaHei",sans-serif;
         font-size: 20px; text-align: center; color: #1f2430; background: #fbfbfd; }
 .word { font-size: 46px; margin-top: 18px; }
 .reading { font-size: 24px; color: #d95482; margin: 6px 0 12px; }

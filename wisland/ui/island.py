@@ -22,7 +22,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg
 from .anim import Spring, clamp, lerp, smooth
-from .compact import CompactView, FUNC_PAGES
+from .compact import CompactView, FUNC_PAGES, island_edge_width
 from .glass import Backdrop, exclude_from_capture
 from .nav import NavBar
 from .shape import body_path, body_points, deform, drip_path, edge_corners, neck_path, poly_path
@@ -30,6 +30,23 @@ from .theme import G, theme
 
 Qt = QtCore.Qt
 user32 = ctypes.WinDLL("user32")
+
+
+class _CURSORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("hCursor", wintypes.HANDLE), ("ptScreenPos", wintypes.POINT)]
+
+
+user32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
+user32.GetCursorInfo.restype = wintypes.BOOL
+user32.LoadCursorW.restype = ctypes.c_void_p
+user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+user32.FindWindowW.restype = wintypes.HWND
+_STANDARD_CURSOR_HANDLES: set[int] = set()
+for _cursor_id in range(32512, 32652):
+    _hcur = user32.LoadCursorW(None, _cursor_id)
+    if _hcur:
+        _STANDARD_CURSOR_HANDLES.add(int(_hcur))
 
 
 class GridOverlay(QtWidgets.QWidget):
@@ -302,6 +319,7 @@ class Island(QtWidgets.QWidget):
         self._outside_prev = False
         self._drop_auto = False          # STATION_DROP: 本次展开是否由外部文件拖入触发
         self._drop_gp = None             # STATION_DROP_ZONE: 最近一次文件拖放事件的全局坐标
+        self._global_drag_origin = None  # STATION_DRAG_GLOBAL: 左键按下起点，用于全局拖动检测
         self._ball_press = None          # BALL_MOUNT: 灵动球按下状态（left / right）
         self._ball_press_gp = QtCore.QPoint()
         self._swipe_origin = None        # BALL_SWIPE: 左右拖动切换的按下起点（仅收起态挂载 ≥2 个功能时启用）
@@ -360,7 +378,13 @@ class Island(QtWidgets.QWidget):
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
         self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=260, timeout=self._long_press)
+        self._drop_hide_timer = QtCore.QTimer(self, singleShot=True, interval=1000,
+                                               timeout=self._on_drop_hide_timeout)
         self._click_timer = QtCore.QTimer(self, singleShot=True, timeout=self._single_click)
+        # LIVE_SYNC: 收起态灵动岛 / 灵动球上随时间变化的 UI（时钟秒针、日期等）
+        # 在动画帧停止时也需要按秒级重绘，否则会停在旧画面
+        self._live_timer = QtCore.QTimer(self, interval=500, timeout=self._repaint_live_compact)
+        self._live_timer.start()
         self._dbl_filter = _BlankDoubleClick(self)
         QtWidgets.QApplication.instance().installEventFilter(self._dbl_filter)
         self.backdrop.ready.connect(self._on_backdrop)
@@ -369,6 +393,13 @@ class Island(QtWidgets.QWidget):
         self._place_initial()
         self.refresh_pages()
         QtGui.QGuiApplication.instance().screenRemoved.connect(self._screen_removed)
+
+    def _repaint_live_compact(self):
+        """LIVE_SYNC: 动画帧停止的静止时刻，灵动岛 / 灵动球上随时间变化的 UI 仍需实时重绘。"""
+        if self.expanded or self._fs_hidden or self.timer.isActive() or self.edge_strip():
+            return
+        if self.compact.mount_active():
+            self.update()
 
     # ================================================================ 屏幕 / 位置
     def _pick_screen(self) -> QtGui.QScreen:
@@ -442,7 +473,7 @@ class Island(QtWidgets.QWidget):
     def target_size(self) -> tuple[float, float]:
         if self.expanded:
             return self.expanded_size()
-        if self.edge_strip() and self.mode != "drag":
+        if self.edge_strip() and self.mode != "drag" and not self.compact.drop_hint:
             if self.edge in ("top", "bottom"):
                 return STRIP_LENGTH, STRIP_DEPTH
             return STRIP_DEPTH, STRIP_LENGTH
@@ -459,12 +490,11 @@ class Island(QtWidgets.QWidget):
         self.show()  # Windows 上切窗口标志后需要重新 show 才生效
 
     def edge_strip(self) -> bool:
-        return bool(cfg.get("island.edge_strip", False))
+        return self.island_style() == "strip"
 
     def set_edge_strip(self, enabled: bool):
-        cfg.set("island.edge_strip", enabled)
-        self.poke.snap(0)
-        self._kick()
+        """兼容旧入口：开关极简细边样式。"""
+        self.set_island_style("strip" if enabled else "snap")
 
     def set_center_locked(self, on: bool):
         """居中锁定：固定在当前屏幕顶部/侧边正中并禁止拖动；关闭后恢复原位置。"""
@@ -583,9 +613,9 @@ class Island(QtWidgets.QWidget):
         return int(max(WIN_W, self.expand_width() + 140.0))
 
     def island_style(self) -> str:
-        """灵动岛样式：snap=吸附边缘，float=悬浮胶囊。"""
+        """灵动岛样式：snap=吸附边缘，float=悬浮胶囊，strip=极简细边。"""
         s = str(cfg.get("island.style", "snap") or "snap")
-        return s if s in ("snap", "float") else "snap"
+        return s if s in ("snap", "float", "strip") else "snap"
 
     def float_gap(self) -> float:
         """悬浮态下胶囊离屏幕边缘的距离：一格（开发者网格间距，默认 20px）。"""
@@ -597,15 +627,17 @@ class Island(QtWidgets.QWidget):
             return float(FLOAT_GAP)
 
     def set_island_style(self, s: str):
-        s = s if s in ("snap", "float") else "snap"
+        s = s if s in ("snap", "float", "strip") else "snap"
+        cfg.set("island.edge_strip", False, save=False)
         cfg.set("island.style", s)
         if s == "float":
             self.neck_edge = None
             self.neck_s.snap(0)
-        elif self.neck_edge is None and not self.expanded:
+        elif self.neck_edge is None:
             self.neck_edge = self.edge
             self.neck_s.snap(0)
-            self.neck_s.to(1, 520, 1.0)
+            if not self.expanded:
+                self.neck_s.to(1, 520, 1.0)
         self._update_geometry(force=True)
         self._kick()
 
@@ -1299,19 +1331,23 @@ class Island(QtWidgets.QWidget):
                                          self.edge, self._grid_step_px(), res)
                 p.end()
                 return
-        # 1) 柔和阴影（几层半透明描边，廉价近似）
-        sp = path.translated(0, 1.5)
-        for wdt, a in ((14, 5), (8, 9), (4, 14)):
-            p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, a), wdt))
         self._paint_glass(p, path)
+        self._paint_island_edge(p, path)
         bb = self.body
-        # 4) 轮廓：外侧极淡暗线 + 内侧高光边
-        p.strokePath(path, QtGui.QPen(theme.outline(), 1.6))
-        rg = QtGui.QLinearGradient(0, bb.top(), 0, bb.bottom())
-        rg.setColorAt(0, theme.rim_top())
-        rg.setColorAt(1, theme.rim_bottom())
-        p.strokePath(path, QtGui.QPen(QtGui.QBrush(rg), 1.0))
         self._paint_rest(p, path, bb)
+
+    def _paint_island_edge(self, p: QtGui.QPainter, path: QtGui.QPainterPath):
+        """ISLAND_EDGE: 灵动岛边缘白边，与灵动球共用 设置 → 外观 → 灵动岛 的粗细。"""
+        width = island_edge_width()
+        if width <= 0.01:
+            return
+        pen = QtGui.QPen(QtGui.QColor(255, 255, 255, 190), width)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(pen)
+        p.strokePath(path, pen)
+        p.restore()
 
     def _paint_glass(self, p: QtGui.QPainter, path: QtGui.QPainterPath, crossfade: bool = True):
         """毛玻璃底 + 色调 + 光泽（灵动岛本体与内容渐显面纱共用）。"""
@@ -1389,6 +1425,25 @@ class Island(QtWidgets.QWidget):
             self.page_size_changed()
 
     # ================================================================ 外部文件拖入（STATION_DROP）
+    @staticmethod
+    def _drag_mime_kind(mime) -> str:
+        """STATION_DROP: 支持文件 URL 与聊天窗口直接拖出的图片数据。"""
+        if mime is None:
+            return ""
+        try:
+            if mime.hasUrls():
+                return "urls"
+            if mime.hasImage():
+                return "image"
+            for fmt in mime.formats():
+                f = str(fmt).lower()
+                if ("image" in f or f in ("png", "dib", "dibv5", "bitmap", "application/x-qt-image")
+                        or "filegroupdescriptor" in f or "filecontents" in f):
+                    return "image"
+        except Exception:  # noqa: BLE001
+            pass
+        return ""
+
     def _station_drop_action(self) -> QtCore.Qt.DropAction:
         """STATION_DROP_ACTION: 读取设置页配置的拖入动作（copy / move）。"""
         act = str(cfg.get("station.drag_action", "copy") or "copy").lower()
@@ -1412,7 +1467,64 @@ class Island(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def _set_drop_hint(self, on: bool):
+        """STATION_DRAG_HINT: 文件拖动时把收起态放大为提示胶囊。"""
+        on = bool(on) and not self.expanded and self.mode == "anchored" and not self._fs_hidden \
+            and "station" in self.nav.keys()
+        if self.compact.drop_hint == on:
+            return
+        self.compact.set_drop_hint(on)
+        if on:
+            self._hover_since = self._out_since = None
+        self._kick()
+
+    def _show_drop_hint(self):
+        if self._drop_hide_timer.isActive():
+            self._drop_hide_timer.stop()
+        self._set_drop_hint(True)
+
+    def _hide_drop_hint(self, delay: float = 1.0):
+        """拖动动作消失后停留 1 秒再收起；delay=0 立即收起。"""
+        if not self.compact.drop_hint:
+            return
+        if delay <= 0:
+            self._drop_hide_timer.stop()
+            self._set_drop_hint(False)
+        elif not self._drop_hide_timer.isActive():
+            self._drop_hide_timer.start(max(1, int(delay * 1000)))
+
+    def _on_drop_hide_timeout(self):
+        self._set_drop_hint(False)
+
+    def _poll_global_drag(self):
+        """STATION_DRAG_GLOBAL: 全屏范围内通过拖放光标 + 左键移动检测文件拖动。"""
+        if self.expanded or self._fs_hidden or self.mode != "anchored":
+            self._global_drag_origin = None
+            return
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            self._global_drag_origin = None
+            if self.compact.drop_hint:
+                self._hide_drop_hint(1.0)
+            return
+        gp = QtGui.QCursor.pos()
+        if self._global_drag_origin is None:
+            self._global_drag_origin = gp
+            return
+        if abs(gp.x() - self._global_drag_origin.x()) + abs(gp.y() - self._global_drag_origin.y()) < 6:
+            return
+        ci = _CURSORINFO()
+        ci.cbSize = ctypes.sizeof(_CURSORINFO)
+        if not user32.GetCursorInfo(ctypes.byref(ci)):
+            return
+        handle = int(ci.hCursor or 0)
+        sys_drag = bool(user32.FindWindowW("SysDragImage", None))
+        if sys_drag or (handle and handle not in _STANDARD_CURSOR_HANDLES):
+            self._show_drop_hint()
+        elif self.compact.drop_hint:
+            self._hide_drop_hint(1.0)
+
     def _end_drop_auto(self):
+        self._hide_drop_hint(1.0)
         if self._drop_auto:
             self._drop_auto = False
             self.locks.discard("drop")
@@ -1431,9 +1543,9 @@ class Island(QtWidgets.QWidget):
             return False
 
     def _accept_file_drag(self, ev, src=None) -> bool:
-        """拖入的文件位于灵动岛（含光晕）内时接受；收起态自动展开并切到中转站页。"""
+        """拖入的文件/图片位于灵动岛（含光晕）内时接受；收起态自动显示提示胶囊。"""
         try:
-            if not ev.mimeData().hasUrls():
+            if not self._drag_mime_kind(ev.mimeData()):
                 return False
         except Exception:  # noqa: BLE001
             return False
@@ -1443,20 +1555,21 @@ class Island(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             gp = QtGui.QCursor.pos()
         self._drop_gp = gp
-        if not self._in_drop_zone(gp):
-            if self._drop_auto:
-                self._end_drop_auto()
-            # 仍接受事件以保持拖放会话，光标进入岛体/光晕后再触发展开
+        inside = self._in_drop_zone(gp)
+        if not self.expanded:
+            if self.mode != "anchored" or self._fs_hidden or "station" not in self.nav.keys():
+                if inside:
+                    return False
+                self._apply_drop_action(ev, allow_move=True)
+                ev.accept()
+                return True
+            self._show_drop_hint()
             self._apply_drop_action(ev, allow_move=True)
             ev.accept()
             return True
-        if not self.expanded:
-            if self.mode != "anchored" or self._fs_hidden or "station" not in self.nav.keys():
-                return False
-            self.locks.add("drop")
-            self._drop_auto = True
-            self._hover_since = self._out_since = None
-            self.expand("station")
+        if not inside and self._drop_auto:
+            self._end_drop_auto()
+        self._hide_drop_hint(0)
         self._apply_drop_action(ev, allow_move=True)
         ev.accept()
         return True
@@ -1499,24 +1612,34 @@ class Island(QtWidgets.QWidget):
         ev.accept()
 
     def dropEvent(self, ev):
-        if not ev.mimeData().hasUrls():
+        mime = ev.mimeData()
+        kind = self._drag_mime_kind(mime)
+        if not kind:
+            self._hide_drop_hint(1.0)
             ev.ignore()
             return
         gp = self._drop_gp or QtGui.QCursor.pos()
         if not self._in_drop_zone(gp):
+            self._hide_drop_hint(1.0)
             self._end_drop_auto()
             ev.ignore()
             return
+        self._hide_drop_hint(0)
         self._drop_auto = False
         self.locks.discard("drop")
         self._apply_drop_action(ev, allow_move=False)   # 返回 Copy 给拖动源，Move 由中转站入库逻辑完成，避免源端误删
         move = self._station_drop_action() == QtCore.Qt.DropAction.MoveAction
         pg = self.page_by_key.get("station")
-        if pg is not None and hasattr(pg, "import_drop_urls"):
+        if pg is not None:
             try:
-                pg.import_drop_urls(ev.mimeData().urls(), move=move)
+                if kind == "urls" and hasattr(pg, "import_drop_urls"):
+                    pg.import_drop_urls(mime.urls(), move=move)
+                elif kind == "image" and hasattr(pg, "import_drop_image"):
+                    pg.import_drop_image(mime)
             except Exception:  # noqa: BLE001
                 pass
+        if not self.expanded and self.mode == "anchored" and not self._fs_hidden and "station" in self.nav.keys():
+            self.expand("station")
         ev.accept()
 
     # ================================================================ 鼠标
@@ -1581,7 +1704,9 @@ class Island(QtWidgets.QWidget):
         if self._fs_hidden or self.mode != "anchored":
             self._hover_since = self._out_since = None
             self._outside_prev = False
+            self._global_drag_origin = None
             return
+        self._poll_global_drag()
         # 点击展开模式：点灵动岛以外的地方才收起；设置浮窗和右键菜单不算"别处"
         pressing = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
         if pressing and not self._outside_prev and self.expanded and self.expand_mode() == "hover" \

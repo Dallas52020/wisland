@@ -10,7 +10,7 @@ from ...core.bg import run_bg
 from ...core.config import cfg
 from ..anim import clamp
 from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS, big_span, capsule_unit
-from ..theme import G, W, icon_font, theme, ui_font
+from ..theme import APP_FONT, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LargeCard, PillButton, ScrollArea, Segmented, Slider,
                        Sparkline, Themed, Tile, fmt_bytes, glass_surface, hbox, painter, vbox)
 from .base import Page
@@ -64,7 +64,7 @@ def styled_menu(parent=None) -> QtWidgets.QMenu:
     m.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
     bg, fg, sel = theme.menu_qss()
     m.setStyleSheet(
-        f"QMenu{{background:{bg};border-radius:14px;padding:6px;color:{fg};font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
+        f"QMenu{{background:{bg};border-radius:14px;padding:6px;color:{fg};font-family:'{APP_FONT}','HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
         f"QMenu::item{{padding:6px 22px 6px 14px;border-radius:9px}}"
         f"QMenu::item:selected{{background:{sel}}}"
         f"QMenu::item:disabled{{color:gray}}"

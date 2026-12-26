@@ -12,7 +12,7 @@ from ...core.config import cfg, expand
 from ..anim import Spring, clamp
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed, fmt_time,
-                       frosted_card, glass_surface, hbox,
+                       frosted_big_card, frosted_card, glass_surface, hbox,
                        painter, rounded_pixmap, vbox)
 from ..containers import button_path, button_size, card_size, grid_step
 from .base import Page
@@ -1066,17 +1066,82 @@ def cfg_path():
 
 
 # ======================================================================== 消息
-class AppTile(Hoverable):
+MESSAGE_APPS = [("qq", "QQ", G.CHAT), ("wechat", "微信", G.MESSAGE), ("mail", "邮件", G.MAIL)]
+
+
+class MessageChip(Hoverable):
+    """消息分类胶囊：宽 6 格 × 高 2 格（与天气页城市胶囊同单位），色点 + 名称 + 未读数。"""
     def __init__(self, kind: str, name: str, glyph: str, parent=None):
         super().__init__(parent)
         self.kind, self.name, self.glyph = kind, name, glyph
         self.count = 0
-        self.last = ""
-        self.setFixedHeight(84)
+        self.selected = False
+        st = grid_step()
+        self.setFixedSize(st * 6, st * 2)
 
-    def set_count(self, n: int, last: str = ""):
-        self.count, self.last = n, last
+    def set_count(self, n: int):
+        if n != self.count:
+            self.count = int(n or 0)
+            self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.selected:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.active_pill())
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        elif self._hover.x > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        col = KIND_COLORS.get(self.kind, KIND_COLORS["other"])
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QtCore.QPointF(r.x() + 15, r.center().y()), 5.0, 5.0)
+        tf = ui_font(11.5, W.DemiBold, num=True)
+        fm_t = QtGui.QFontMetrics(tf)
+        tag = str(self.count)
+        tw = fm_t.horizontalAdvance(tag)
+        nf = ui_font(12.5, W.DemiBold)
+        fm = QtGui.QFontMetrics(nf)
+        x = r.x() + 28
+        right = r.right() - 10
+        name_w = max(10, int(right - tw - 4 - x))
+        p.setFont(nf)
+        p.setPen(theme.pill_text() if self.selected else theme.text(0.9))
+        p.drawText(QtCore.QRectF(x, r.y(), name_w, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(self.name, Qt.TextElideMode.ElideRight, name_w))
+        p.setFont(tf)
+        p.setPen(col if self.count and not self.selected else
+                 (theme.pill_text(0.75) if self.selected else theme.text3()))
+        p.drawText(QtCore.QRectF(right - tw, r.y(), tw + 2, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tag)
+
+
+class MessageBigCard(Hoverable):
+    """消息大卡片：12×12 格（240×240 @ step20），显示所选分类的未读数与最近消息；无信息时显示「无信息」。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.kind, self.name, self.glyph = "qq", "QQ", G.CHAT
+        self.count = 0
+        self.rows: list[dict] = []
+
+    def set_state(self, kind: str, name: str, glyph: str, count: int, rows: list[dict]):
+        self.kind, self.name, self.glyph = kind, name, glyph
+        self.count = int(count or 0)
+        self.rows = [dict(r) for r in (rows or [])[:3]]
         self.update()
+
+    @staticmethod
+    def _desc(item: dict) -> str:
+        if item.get("kind") == "mail":
+            return "新邮件"
+        sender = item.get("sender")
+        return f"{sender} 发来消息" if sender else "新消息"
 
     def paintEvent(self, e):
         p = painter(self)
@@ -1085,147 +1150,141 @@ class AppTile(Hoverable):
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
-        # MSG_CAPSULE_3x7: 两端半圆
-        glass_surface(p, r, r.height() / 2.0, boost=0.16 * self._hover.x)
-        # MSG_GLASS: 消息页应用卡片也用液态玻璃
-        # MSG_CAPSULE_3x7: 胶囊内横向排布（图标 / 名称 / 副标题 / 计数）
+        frosted_big_card(p, r, boost=0.12 * self._hover.x)
+        k = r.height() / 200.0
         col = KIND_COLORS.get(self.kind, KIND_COLORS["other"])
-        cy = r.center().y()
-        d = 24.0
-        cr = QtCore.QRectF(r.x() + 14.0, cy - d / 2.0, d, d)
+        p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(col)
-        p.drawEllipse(cr)
-        p.setFont(icon_font(12))
-        p.setPen(QtGui.QColor("white"))
-        p.drawText(cr, Qt.AlignmentFlag.AlignCenter, self.glyph)
-        tx = cr.right() + 8.0
-        tw = max(0.0, r.width() - (tx - r.x()) - 54.0)
-        p.setFont(ui_font(12.5, W.DemiBold))
-        p.setPen(theme.text())
-        p.drawText(QtCore.QRectF(tx, r.y() + 8.0, tw, 18.0), Qt.AlignmentFlag.AlignVCenter, self.name)
-        p.setFont(ui_font(10.5))
-        p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(tx, r.y() + 30.0, tw, 15.0), Qt.AlignmentFlag.AlignVCenter, self.last or "")
-        p.setFont(ui_font(18, W.Bold, num=True))
-        p.setPen(col if self.count else theme.text3())
-        p.drawText(QtCore.QRectF(r.width() - 56.0, r.y(), 40.0, r.height()),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                   str(self.count) if self.count else "0")
-
-
-class HistoryList(QtWidgets.QWidget, Themed):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.rows: list[dict] = []
-        self._hook_theme()
-
-    def set_rows(self, rows):
-        self.rows = rows[:30]
-        self.setFixedHeight(max(30, len(self.rows) * 30))
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        if not self.rows:
-            p.setFont(ui_font(12))
+        p.drawEllipse(QtCore.QPointF(r.x() + 30 * k, r.y() + 26 * k), 6.0 * k, 6.0 * k)
+        p.setFont(ui_font(14.5 * k, W.DemiBold))
+        p.setPen(theme.text(0.95))
+        p.drawText(QtCore.QRectF(r.x() + 42 * k, r.y() + 16 * k, r.width() - 66 * k, 20 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.name)
+        if not self.rows and not self.count:
+            p.setFont(ui_font(15 * k))
             p.setPen(theme.text3())
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无")
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "无信息")
             return
-        for i, r in enumerate(self.rows):
-            y = i * 30
-            col = KIND_COLORS.get(r.get("kind"), KIND_COLORS["other"])
+        big = str(self.count)
+        bf = ui_font(36 * k, W.Bold, num=True)
+        p.setFont(bf)
+        p.setPen(col if self.count else theme.text3())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.y() + 44 * k, 130 * k, 44 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, big)
+        bw = QtGui.QFontMetrics(bf).horizontalAdvance(big)
+        p.setFont(ui_font(13 * k, W.Medium))
+        p.setPen(theme.text2())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k + bw + 8 * k, r.y() + 44 * k, 120 * k, 44 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom, "条未读")
+        y0 = r.y() + 94 * k
+        step = 23 * k
+        for i, item in enumerate(self.rows):
+            y = y0 + i * step
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
-            p.drawEllipse(QtCore.QPointF(10, y + 15), 4, 4)
-            p.setFont(ui_font(12.5, W.Medium))
-            p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(24, y, 80, 30), Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
-            kind = r.get("kind")
-            desc = "新邮件" if kind == "mail" else (f"{r['sender']} 发来消息" if r.get("sender") else "新消息")
-            p.setFont(ui_font(12.5))
+            p.drawEllipse(QtCore.QPointF(r.x() + 29 * k, y + step / 2.0), 3.0 * k, 3.0 * k)
+            p.setFont(ui_font(12.5 * k))
             p.setPen(theme.text2())
-            p.drawText(QtCore.QRectF(100, y, self.width() - 170, 30), Qt.AlignmentFlag.AlignVCenter,
-                       QtGui.QFontMetrics(p.font()).elidedText(desc, Qt.TextElideMode.ElideRight, self.width() - 170))
-            p.setFont(ui_font(11.5, num=True))
+            tw = max(10.0, r.width() - 48 * k - 64 * k)
+            p.drawText(QtCore.QRectF(r.x() + 40 * k, y, tw, step),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       QtGui.QFontMetrics(p.font()).elidedText(self._desc(item), Qt.TextElideMode.ElideRight,
+                                                               int(tw)))
+            p.setFont(ui_font(11 * k, num=True))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(self.width() - 64, y, 60, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                       time.strftime("%H:%M", time.localtime(r.get("time", 0))))
+            p.drawText(QtCore.QRectF(r.right() - 24 * k - 50 * k, y, 50 * k, step),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       time.strftime("%H:%M", time.localtime(item.get("time", 0))))
+        p.setFont(ui_font(11.5 * k))
+        p.setPen(theme.text3())
+        p.drawText(QtCore.QRectF(r.x() + 24 * k, r.bottom() - 30 * k, r.width() - 48 * k, 18 * k),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"点击打开 {self.name}")
 
 
 class MessagesPage(Page):
-    key, glyph, title, height = "msg", G.MESSAGE, "消息", 140
-    auto_fit = True  # CONTENT_FIT_SCROLL: 页面高度跟随消息历史内容
+    key, glyph, title, height = "msg", G.MESSAGE, "消息", 240
+    auto_fit = True
 
     def __init__(self, ctx):
         super().__init__(ctx)
-        self.tiles = {
-            "qq": AppTile("qq", "QQ", G.CHAT),
-            "wechat": AppTile("wechat", "微信", G.MESSAGE),
-            "mail": AppTile("mail", "邮件", G.MAIL),
-        }
-        for k, t in self.tiles.items():
-            t.clicked.connect(lambda k=k: self._open(k))
-        self.hist = HistoryList()
-        sc = ScrollArea()
-        self.sc = sc  # CONTENT_FIT_SCROLL: 历史区高度随条目数伸缩
-        lay = QtWidgets.QVBoxLayout(sc.inner)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.hist)
-        lay.addStretch(1)
-        clear = PillButton("全部已读", G.CHECK, height=26)
-        clear.GROW = 0.0  # MSG_CLEAR_HOVER: 带文字按钮不做几何放大，避免与布局冲突产生闪烁（只提亮 + 按下回弹）
-        clear.clicked.connect(self._clear_all)
-        self.clear_btn = clear
-        head = hbox(None, clear)
-        tiles = list(self.tiles.values())
-        # MSG_CAPSULE_ROW: 尾部拉伸吃余量，三胶囊紧邻、间隔严格 1 格
-        self.tiles_row = hbox(tiles[0], self._grid_step(), tiles[1], self._grid_step(), tiles[2], None, spacing=0)
-        self.setLayout(vbox(self.tiles_row, head, self.sc, None, spacing=8))
-        self._fit_history()
+        self.sel_kind = "qq"
+        self.chips: dict[str, MessageChip] = {}
+        for kind, name, glyph in MESSAGE_APPS:
+            c = MessageChip(kind, name, glyph, self)
+            c.clicked.connect(lambda k=kind: self.select(k))
+            self.chips[kind] = c
+        self.card = MessageBigCard(self)
+        self.card.clicked.connect(lambda: self._open(self.sel_kind))
+        self.clear_btn = PillButton("全部已读", G.CHECK, height=grid_step() * 2, glass=True)
+        self.clear_btn.setParent(self)
+        self.clear_btn.GROW = 0.0
+        self.clear_btn.clicked.connect(self._clear_all)
+        self._place_layout()
+        self.refresh()
 
     def _grid_step(self):
         return max(4, min(64, int(cfg.get("dev.grid_step", 20))))
 
-    def _fit_history(self):
-        """CONTENT_FIT_SCROLL: 历史列表区按条目数定高（最多显示 4 条，超出在列表内滚动）。"""
-        step = self._grid_step()
-        rows_h = max(30, len(self.hist.rows) * 30)
-        self.sc.setFixedHeight(min(rows_h, step * 6))
+    def _bounds_cols(self, st: int) -> tuple[int, int]:
+        w = 0
+        if self.island is not None:
+            try:
+                w = int(self.island.expand_width()) - 24
+            except Exception:  # noqa: BLE001
+                w = 0
+        if w < 200:
+            try:
+                w = max(200, int(cfg.get("island.expand_width", 660)) - 24)
+            except Exception:  # noqa: BLE001
+                w = 796
+        ox = max(0, st - 12)
+        return max(1, ((max(1, (w - 2 * ox) // st)) + 3) // 4), ox
+
+    def _place_layout(self):
+        """MSG_CHIPS: 左侧纵向聊天软件胶囊列 + 右侧 12×12 消息大卡片 + 右上角全部已读按钮，全部对齐网格。"""
+        st = self._grid_step()
+        ox = max(0, st - 12)
+        gap = st
+        lw, lh = st * 6, st * 2
+        for i, (kind, _n, _g) in enumerate(MESSAGE_APPS):
+            c = self.chips[kind]
+            c.setFixedSize(lw, lh)
+            c.move(ox, i * (lh + gap))
+            c.show()
+            c.raise_()
+        cw = st * 12
+        self.card.setFixedSize(cw, cw)
+        self.card.move(ox + lw + gap, 0)
+        bw, bh = st * 6, st * 2
+        self.clear_btn.setFixedSize(bw, bh)
+        self.clear_btn.move(max(ox + lw + gap + cw + gap, self.width() - ox - bw), 0)
+        self.clear_btn.show()
+        self.clear_btn.raise_()
+        self.set_height(cw)
 
     def showEvent(self, e):
         super().showEvent(e)
-        QtCore.QTimer.singleShot(0, self._snap_grid)
+        QtCore.QTimer.singleShot(0, self._place_layout)
 
-    def _snap_grid(self):
-        """消息页三张应用卡片四边吸附开发者网格线。"""
-        step = self._grid_step()
-        # MSG_CAPSULE_3x7: 3×7 格横向胶囊
-        w, h = step * 7, step * 3
-        for t in self.tiles.values():
-            if t.width() != w or t.height() != h:
-                t.setFixedSize(w, h)
-        # MSG_CAPSULE_ROW: 间距由行内固定 step 间隔给出，不用 layout.spacing
-        self.tiles_row.setSpacing(0)
-        target = getattr(self, "island", None)
-        target = target.content if target is not None else self.window()
-        if target is None:
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_layout()
+
+    def select(self, kind: str):
+        if kind not in self.chips:
             return
-        first = next(iter(self.tiles.values()))
-        lay = self.layout()
-        for _ in range(6):
-            QtWidgets.QApplication.processEvents()
-            p = first.mapTo(target, QtCore.QPoint(0, 0))
-            dx = (-p.x()) % step
-            if dx > step // 2:
-                dx -= step
-            dy = (-p.y()) % step
-            if dy > step // 2:
-                dy -= step
-            if dx == 0 and dy == 0:
-                break
-            m = lay.contentsMargins()
-            lay.setContentsMargins(max(0, m.left() + dx), max(0, m.top() + dy),
-                                   max(0, m.right() - dx), max(0, m.bottom() - dy))
+        self.sel_kind = kind
+        for k, c in self.chips.items():
+            c.selected = (k == kind)
+            c.update()
+        self._update_card(list(self.ctx.notify.history))
+
+    def _update_card(self, hist: list[dict]):
+        spec = next((a for a in MESSAGE_APPS if a[0] == self.sel_kind), MESSAGE_APPS[0])
+        counts = self.ctx.notify.counts or {}
+        count = int(counts.get(self.sel_kind, 0) or 0)
+        rows = [h for h in hist if h.get("kind") == self.sel_kind]
+        self.card.set_state(spec[0], spec[1], spec[2], count, rows)
 
     def _open(self, kind):
         self.ctx.notify.open(kind)
@@ -1237,15 +1296,16 @@ class MessagesPage(Page):
             self.ctx.notify.clear(k)
 
     def refresh(self):
-        counts = self.ctx.notify.counts
+        counts = self.ctx.notify.counts or {}
         hist = list(self.ctx.notify.history)
-        for k, t in self.tiles.items():
-            last = next((h for h in hist if h.get("kind") == k), None)
-            t.set_count(counts.get(k, 0), time.strftime("%H:%M", time.localtime(last["time"])) if last else "")
-        self.hist.set_rows(hist)
-        self._fit_history()
+        for kind, c in self.chips.items():
+            c.set_count(int(counts.get(kind, 0) or 0))
+            c.selected = (kind == self.sel_kind)
+            c.update()
+        self._update_card(hist)
         self.schedule_fit()
 
     def on_show(self):
         super().on_show()
+        self._place_layout()
         self.refresh()

@@ -126,6 +126,9 @@ def main():
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("Whisland")
     app.setApplicationVersion(VERSION)
+    from .ui.theme import register_fonts, ui_font
+    register_fonts()
+    app.setFont(ui_font(13))
     bg.init()
 
     lock = QtCore.QLockFile(str(DATA_DIR / "wisland.lock"))
@@ -142,6 +145,7 @@ def main():
     from .services.media import MediaService
     from .services.localplayer import LocalPlayer, PlaybackController
     from .services.recorder import RecordService
+    from .services.audio_recorder import AudioRecordService
     from .services.notify import NotifyService
     from .services.stocks import StockService
     from .services.system import RadioService, WindowService
@@ -158,6 +162,8 @@ def main():
     from .ui.pages.record import RecordPage
     from .ui.pages.grid import GridPage
     from .ui.pages.station import FileStationPage
+    from .ui.pages.tasks import TaskPage
+    from .ui.screenshot import ScreenshotOverlay, capture_desktop
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -174,6 +180,7 @@ def main():
     ctx.local_player.load_folder()
     ctx.media = PlaybackController(ctx.system_media, ctx.local_player)
     ctx.recorder = RecordService()
+    ctx.audio_recorder = AudioRecordService()
     ctx.audio = AudioService()
     ctx.brightness = BrightnessService()
     ctx.radio = RadioService()
@@ -194,6 +201,8 @@ def main():
     ctx.chat = ChatService()
     from .services.station import StationService
     ctx.station = StationService()   # STATION_SERVICE: 文件中转站暂存服务
+    from .services.tasks import TaskService
+    ctx.tasks = TaskService()       # TASK_LIST: 任务清单服务
     ctx.actions = Actions(ctx)
     ctx.notify.opener = lambda path: ctx.windows.open_or_focus(path)
     ctx.windows.notice.connect(lambda t: ctx.island and ctx.island.activity({"glyph": _G().MESSAGE, "title": t}, 5.0))
@@ -202,7 +211,7 @@ def main():
     ctx.media_cover = None   # MUSIC_PAGE: 最新封面图（音乐页切换时同步）
     pages = [HomePage(ctx), MusicPage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
              ClipboardPage(ctx), TranslatePage(ctx), UsagePage(ctx), RecordPage(ctx), GridPage(ctx),
-             FileStationPage(ctx)]
+             FileStationPage(ctx), TaskPage(ctx)]
 
     def _apply_page_order():
         """PAGE_ORDER: 按功能中心保存的排序重排导航页面；新页面追加在末尾。"""
@@ -226,6 +235,60 @@ def main():
     ctx.island = island
     harness = HarnessBridge(parent=app)
     compact = island.compact
+
+    # ---------------- 截图 ----------------
+    shot_state = {"busy": False, "overlay": None}
+    def start_screenshot():
+        if shot_state["busy"]:
+            return
+        shot_state["busy"] = True
+        was_visible = island.isVisible()
+        if was_visible:
+            island.hide()
+
+        def _capture():
+            captured = capture_desktop()
+            if captured is None:
+                if was_visible:
+                    island.show()
+                    island.raise_()
+                    island._kick()
+                shot_state["busy"] = False
+                return
+            pix, geom = captured
+            ov = ScreenshotOverlay(pix, geom)
+            shot_state["overlay"] = ov
+
+            def _done(action, detail):
+                shot_state["busy"] = False
+                shot_state["overlay"] = None
+                if was_visible:
+                    island.show()
+                    island.raise_()
+                    island._kick()
+                if action == "copy":
+                    try:
+                        img = ov.result_image()
+                        st_page = P.get("station")
+                        if not img.isNull() and st_page is not None:
+                            st_page.import_image(img, f"截图_{time.strftime('%Y%m%d_%H%M%S')}.png")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    island.activity({"glyph": G.SNIP, "title": "截图已复制并存至中转站"}, 2.4)
+                elif action == "save":
+                    island.activity({"glyph": G.SNIP, "title": "截图已保存",
+                                     "sub": os.path.basename(detail)}, 2.4)
+                QtCore.QTimer.singleShot(0, ov.deleteLater)
+
+            ov.done.connect(_done)
+            ov.show()
+            ov.raise_()
+            ov.activateWindow()
+            ov.setFocus()
+
+        QtCore.QTimer.singleShot(80, _capture)
+
+    ctx.start_screenshot = start_screenshot
 
     def ball_available():
         """BALL_AVAILABLE: 允许挂载为灵动球的功能（设置 → 功能挂载）。"""
@@ -490,6 +553,8 @@ def main():
             island.toggle("clip")
         elif name == "station":
             island.toggle("station")
+        elif name == "screenshot":
+            start_screenshot()
     island.hotkey.connect(on_hotkey)
 
     # ---------------- 菜单 / 托盘 ----------------
@@ -538,6 +603,8 @@ def main():
                 action.setCheckable(True)
                 action.setChecked(page.key in island.nav.keys())
                 action.triggered.connect(lambda checked, k=page.key: set_page_enabled(k, checked))
+        menu.addSeparator()
+        menu.addAction("截图  Ctrl+Alt+A").triggered.connect(start_screenshot)
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
         tm = menu.addMenu("主题")
@@ -548,10 +615,10 @@ def main():
         for mode, label in (("hover", "长按展开"), ("always", "常驻展开"), ("never", "长关")):
             a = em.addAction(("✓  " if island.expand_mode() == mode else "    ") + label)
             a.triggered.connect(lambda _=False, m=mode: island.set_expand_mode(m))
-        a = menu.addAction("收起时显示极简细边")
-        a.setCheckable(True)
-        a.setChecked(island.edge_strip())
-        a.triggered.connect(island.set_edge_strip)
+        sm = menu.addMenu("灵动岛样式")
+        for mode, label in (("snap", "吸附"), ("float", "悬浮"), ("strip", "极简细边")):
+            a = sm.addAction(("✓  " if island.island_style() == mode else "    ") + label)
+            a.triggered.connect(lambda _=False, m=mode: island.set_island_style(m))
         a = menu.addAction(("✓  " if island.passthrough() else "    ") + "可穿透")
         a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
@@ -631,7 +698,7 @@ def main():
         "theme": lambda m: (cfg.set("island.theme", m), theme.set_mode(m)),
         "get_expand_mode": lambda: island.expand_mode(),
         "expand_mode": lambda m: island.set_expand_mode(m),
-        "get_style": lambda: cfg.get("island.style", "snap"),
+        "get_style": lambda: island.island_style(),
         "style": lambda s: island.set_island_style(s),
         "get_corner_radius": lambda: island.corner_radius(),
         "preview_corner_radius": lambda r: island.set_corner_radius(r, save=False),
@@ -649,8 +716,6 @@ def main():
         "is_page_on": lambda k: k in island.nav.keys(),
         "page": lambda k, on: set_page_enabled(k, on),
         "reorder_pages": reorder_pages,
-        "get_edge_strip": lambda: island.edge_strip,
-        "edge_strip": lambda on: island.set_edge_strip(on),
         "get_passthrough": lambda: island.passthrough(),
         "passthrough": lambda on: island.set_passthrough(on),
         "get_capture": lambda: island.capture_visible(),

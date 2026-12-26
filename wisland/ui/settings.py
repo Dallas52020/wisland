@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -12,7 +13,8 @@ from .compact import (CLOCK_BALL_STYLES, FUNC_NAMES, FUNC_ORDER, WEATHER_DEFAULT
                       WEATHER_ITEMS, paint_clock_ball)
 from .theme import G, W, PALETTES, icon_font, theme, ui_font
 from .iosicons import draw_icon
-from .widgets import IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter, repaint_all, vbox
+from .widgets import (IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Slider, Themed, hbox, painter,
+                      repaint_all, vbox)
 from .trial_controls import TrialButton, TrialSegmented, TrialSlider, TrialSwitch  # TRIAL_PAGE_01
 
 Qt = QtCore.Qt
@@ -21,8 +23,8 @@ THEME_ORDER = ["black", "dark", "light", "rouge", "sky", "fluid", "auto"]
 THEME_LABELS = ["纯黑", "深色", "浅色", "胭脂", "晴空", "流体", "自动"]
 EXPAND_ORDER = ["hover", "always", "never"]
 EXPAND_LABELS = ["长按", "常驻", "长关"]
-STYLE_ORDER = ["snap", "float"]
-STYLE_LABELS = ["吸附", "悬浮"]
+STYLE_ORDER = ["snap", "float", "strip"]
+STYLE_LABELS = ["吸附", "悬浮", "极简细边"]
 
 # 一级分类：id / 标题 / 图标 / 副标题
 CATEGORIES = [
@@ -30,9 +32,9 @@ CATEGORIES = [
     ("home", "主页", "home", "自定义主页显示内容"),
     ("pages", "功能中心", "apps", "各页面显示开关"),
     ("mount", "功能挂载", "mount", "可挂载为灵动球的功能"),
-    ("behavior", "行为", "pointer", "细边 · 穿透 · 置顶 · 居中"),
+    ("behavior", "行为", "pointer", "穿透 · 置顶 · 居中"),
     ("music", "音乐", "music", "播放列表文件夹"),
-    ("system", "系统", "gear", "配置 · 目录 · 软件更新"),
+    ("system", "系统", "gear", "配置 · 目录 · 更新 · 反馈"),
     ("version", "版本", "info", "版本信息 · 更新记录"),
     ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
     ("test", "测试", "sliders", "液态玻璃控件样张"),  # TRIAL_PAGE_01
@@ -445,6 +447,10 @@ class PageSortRow(QtWidgets.QWidget, Themed):
         self.dragging = False
         self._hover = False
         self.toggle = Toggle(title, on, self)
+        self.toggle.setMinimumWidth(0)
+        self.toggle.setMaximumWidth(16777215)
+        self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                  QtWidgets.QSizePolicy.Policy.Fixed)
         self.toggle.changed.connect(lambda v: self.toggled.emit(self.key, v))
         self.setFixedHeight(32)
         self.setMouseTracking(True)
@@ -1059,6 +1065,7 @@ class CategoryRow(QtWidgets.QWidget, Themed):
         self.title = title
         self.icon_name = icon_name
         self.subtitle = subtitle
+        self.active = False
         self._hover = 0.0
         self.setFixedHeight(56)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1073,6 +1080,12 @@ class CategoryRow(QtWidgets.QWidget, Themed):
         self._hover = 0.0
         self.update()
 
+    def set_active(self, on: bool):
+        on = bool(on)
+        if self.active != on:
+            self.active = on
+            self.update()
+
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
             self.clicked.emit(self.cid)
@@ -1081,12 +1094,20 @@ class CategoryRow(QtWidgets.QWidget, Themed):
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect())
-        if self._hover > 0.01:
-            c = theme.hover()
-            c.setAlphaF(c.alphaF() * self._hover)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(c)
-            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10)
+        if self.active or self._hover > 0.01:
+            if self.active:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.hover())
+                p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.accent)
+                p.drawRoundedRect(QtCore.QRectF(r.x() + 2, r.y() + 14, 3, r.height() - 28), 1.5, 1.5)
+            else:
+                c = theme.hover()
+                c.setAlphaF(c.alphaF() * self._hover)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(c)
+                p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10)
         # 图标圆底
         ib = QtCore.QRectF(r.x() + 10, r.center().y() - 14, 28, 28)
         p.setPen(Qt.PenStyle.NoPen)
@@ -1122,7 +1143,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.setFixedSize(320, 640)  # iPhone 竖长比例，锁死不被内容撑宽
+        self.setFixedSize(760, 640)  # TWO_COLUMN: 左侧常驻入口栏 + 右侧内容区，锁死不被内容撑宽
         self._moved = False
         self.hide()  # 不让它平时挡在屏幕前或出现在切窗列表里
         theme.changed.connect(self.update)
@@ -1160,8 +1181,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
         self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
 
-        # ---- 一级：分类页 ----
-        root_lay = vbox(spacing=8, margins=(0, 4, 0, 14))  # ROOT_WIDE: 一级分类行加宽，与顶栏外沿对齐
+        # ---- 左侧常驻导航栏 ----
+        root_lay = vbox(spacing=4, margins=(0, 2, 4, 10))
         self.category_rows: dict[str, CategoryRow] = {}
         for cid, title, icon_name, subtitle in CATEGORIES:
             row = CategoryRow(cid, title, icon_name, subtitle)
@@ -1170,8 +1191,10 @@ class SettingsPanel(QtWidgets.QWidget):
             self.category_rows[cid] = row
         self._apply_dev_visibility()
         root_lay.addStretch(1)
-        self.root_page = QtWidgets.QWidget()
-        self.root_page.setLayout(root_lay)
+        self.sidebar = ScrollArea()
+        self.sidebar.setFixedWidth(240)
+        self.sidebar.inner.setLayout(root_lay)
+        self.root_page = self.sidebar.inner  # 兼容旧引用
 
         # ---- 二级：各分类页 ----
         self.detail_pages: dict[str, QtWidgets.QWidget] = {}
@@ -1184,20 +1207,30 @@ class SettingsPanel(QtWidgets.QWidget):
         self.detail_pages["system"] = self._page_system()
         self.detail_pages["version"] = self._page_version()
         self.detail_pages["update"] = self._page_update()
+        self.detail_pages["report"] = self._page_report()  # REPORT_ISSUE
         self.detail_pages["dev"] = self._page_dev()
         self.detail_pages["test"] = self._page_test()  # TRIAL_PAGE_01
 
         # 用 QStackedWidget 承载，滑动转场靠窗口位移模拟
         self.stack = QtWidgets.QStackedWidget()
-        self.stack.addWidget(self.root_page)
+        self.blank_page = QtWidgets.QWidget()
+        blank_lay = QtWidgets.QVBoxLayout(self.blank_page)
+        blank_lay.setContentsMargins(0, 0, 0, 0)
+        blank_lay.addStretch(1)
+        blank_lay.addWidget(Label("请选择左侧设置项", 13, level=3,
+                                  align=Qt.AlignmentFlag.AlignCenter))
+        blank_lay.addStretch(1)
+        self.stack.addWidget(self.blank_page)
         for cid, _, _, _ in CATEGORIES:
             self.stack.addWidget(self.detail_pages[cid])
+        self._island_settings_idx = self.stack.addWidget(self._page_island_settings())  # ISLAND_SETTINGS_SUBPAGE
         self._card_idx = self.stack.addWidget(self._page_card())  # CARD_SETTINGS_SUBPAGE
         self._ap_page_idx = self.stack.addWidget(self._page_appearance_page())  # APPEARANCE_PAGES_SUBPAGE
         self._button_idx = self.stack.addWidget(self._page_button_container())  # CONTAINER_BUTTON_SUBPAGE
         self._capsule_idx = self.stack.addWidget(self._page_capsule_container())  # CONTAINER_CAPSULE_SUBPAGE
         # UPDATE_IN_SYSTEM: 软件更新不再是根分类，作为「系统 → 软件更新」子页加入栈
         self._update_idx = self.stack.addWidget(self.detail_pages["update"])
+        self._report_idx = self.stack.addWidget(self.detail_pages["report"])  # REPORT_ISSUE
         # BALL_MOUNT: 行为 → 灵动球 子页
         self._ball_idx = self.stack.addWidget(self._page_ball())
         # FUNC_ENTRY: 功能挂载 → 各功能子页（时钟含细化设置）
@@ -1208,7 +1241,13 @@ class SettingsPanel(QtWidgets.QWidget):
             if _fid != "clock":
                 self._func_pages[_fid] = self.stack.addWidget(self._page_func_subpage(_fid))
 
-        self.setLayout(vbox(header, self.bridge_label, 4, (self.stack, 1),
+        body = QtWidgets.QWidget()
+        body_lay = QtWidgets.QHBoxLayout(body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(14)
+        body_lay.addWidget(self.sidebar)
+        body_lay.addWidget(self.stack, 1)
+        self.setLayout(vbox(header, self.bridge_label, 4, (body, 1),
                             spacing=5, margins=(16, 14, 16, 14)))
         self.stack.setCurrentIndex(0)
 
@@ -1231,7 +1270,9 @@ class SettingsPanel(QtWidgets.QWidget):
         cur_style = self.cb.get("get_style", lambda: "snap")()
         self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
         self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
-        # CONTAINER_ENTRIES: 按钮 / 胶囊 / 卡片 三种容器入口（小 → 中 → 大），以及页面入口
+        # CONTAINER_ENTRIES: 灵动岛外观参数入口 + 按钮 / 胶囊 / 卡片 / 页面入口
+        self.island_entry = CategoryRow("__island__", "灵动岛", "island", "边缘白边粗细")
+        self.island_entry.clicked.connect(lambda _cid: self._open_island_settings())
         self.button_entry = CategoryRow("__button__", "按钮", "button", "3×3 格 · 正圆")
         self.button_entry.clicked.connect(lambda _cid: self._open_button_settings())
         self.capsule_entry = CategoryRow("__capsule__", "胶囊", "capsule", "3×7 格 · 横向胶囊")
@@ -1243,9 +1284,19 @@ class SettingsPanel(QtWidgets.QWidget):
         page = self._wrap(Label("主题", 12, level=2), self.theme_picker,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
+                          self.island_entry,
                           self.button_entry, self.capsule_entry,
                           self.card_entry, self.page_entry, None)
         return self._scroll_wrap(page)
+
+    def _page_island_settings(self):
+        """ISLAND_SETTINGS_SUBPAGE: 外观 → 灵动岛（白边粗细及后续灵动岛外观参数）。"""
+        self.island_edge_slider = self._ui_slider(
+            "island_edge_width", 0.0, 6.0, 1.2, lambda v: f"{v:.1f}px",
+            "灵动岛与灵动球边缘白边粗细（0 = 关闭）")
+        return self._scroll_wrap(self._wrap(
+            Label("白边粗细", 12, level=2), self.island_edge_slider,
+            Label("更多灵动岛外观设置将在这里加入", 11.5, level=3), None))
 
     def _page_home(self):
         """HOME_CUSTOM: 主页自定义——各区块显示开关。"""
@@ -1531,8 +1582,6 @@ class SettingsPanel(QtWidgets.QWidget):
                           Label("圆角", 12, level=2), self.corner_slider, hint, None)
 
     def _page_behavior(self):
-        self.t_edge = Toggle("极简细边", self.cb["get_edge_strip"]())
-        self.t_edge.changed.connect(lambda on: self.cb["edge_strip"](on))
         self.t_pt = Toggle("可穿透", self.cb["get_passthrough"]())
         self.t_pt.changed.connect(lambda on: self.cb["passthrough"](on))
         self.t_cap = Toggle("参与截图", self.cb["get_capture"]())
@@ -1547,7 +1596,7 @@ class SettingsPanel(QtWidgets.QWidget):
         rows = QtWidgets.QVBoxLayout()
         rows.setSpacing(2)
         rows.setContentsMargins(0, 0, 0, 0)
-        for t in (self.t_edge, self.t_pt, self.t_cap, self.t_top, self.t_auto, self.t_center):
+        for t in (self.t_pt, self.t_cap, self.t_top, self.t_auto, self.t_center):
             t.setFixedHeight(28)
             t.setMinimumWidth(0)
             t.setMaximumWidth(16777215)
@@ -2005,7 +2054,10 @@ class SettingsPanel(QtWidgets.QWidget):
         # UPDATE_IN_SYSTEM: 软件更新入口放到「系统」页
         self.update_entry = CategoryRow("__update__", "软件更新", "update", "检查更新 · 下载最新版")
         self.update_entry.clicked.connect(lambda _cid: self._open_update_settings())
-        return self._wrap(self.update_entry,
+        # REPORT_ISSUE: 报告问题入口放到「系统」页（软件更新上方）
+        self.report_entry = CategoryRow("__report__", "报告问题", "report", "反馈 Bug · 功能建议 · 附带诊断信息")
+        self.report_entry.clicked.connect(lambda _cid: self._open_report_settings())
+        return self._wrap(self.report_entry, self.update_entry,
                           Label("维护", 12, level=2),
                           hbox(b_edit, b_reload, b_data, None, spacing=6),
                           Label("高级", 12, level=2), self.t_remember, self.t_dev, None)
@@ -2019,6 +2071,154 @@ class SettingsPanel(QtWidgets.QWidget):
         self._slide_to(self._update_idx, 1)
         if not getattr(self, "_update_checked", False):
             QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+
+    # ---------- 报告问题 ----------
+    def _open_report_settings(self):
+        """REPORT_ISSUE: 系统 → 报告问题 子页。"""
+        self._sub = "report"
+        self._current = "system"
+        self.title.setText("报告问题")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._report_idx, 1)
+
+    def _page_report(self):
+        """REPORT_ISSUE: 报告问题——填写问题后打开 GitHub 新建 Issue 页面（自动带入标题与正文），并支持复制 / 本地留存。"""
+        from ..core.version import REPO_URL
+        self._report_url = None
+        self.report_type = Segmented(["Bug 反馈", "功能建议", "其他问题"], height=30)
+        self.report_type.setFixedWidth(360)
+        self.report_title = LineEdit("一句话概括问题（可选）")
+        self.report_title.setFixedHeight(36)
+        self.report_title.set_radius(14)
+        self.report_desc = QtWidgets.QPlainTextEdit()
+        self.report_desc.setPlaceholderText("详细描述问题：发生了什么、如何复现、期望结果是什么…")
+        self.report_desc.setFixedHeight(150)
+        self.report_desc.setFont(ui_font(13))
+        self.report_desc.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.report_desc.setProperty("wants_focus", True)
+        self.t_report_diag = Toggle("附带诊断信息（版本、系统环境与最近日志）", True)
+        self.t_report_diag.setFixedHeight(28)
+        self.t_report_diag.setMinimumWidth(0)
+        self.t_report_diag.setMaximumWidth(16777215)
+        self.t_report_diag.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                         QtWidgets.QSizePolicy.Policy.Fixed)
+        self.report_submit = PillButton("在 GitHub 提交", G.OPEN, height=32, primary=True, glass=True)
+        self.report_submit.setMinimumWidth(184)
+        self.report_submit.clicked.connect(self._report_submit)
+        self.report_copy = PillButton("复制报告", G.COPY, height=32, glass=True)
+        self.report_copy.clicked.connect(self._report_copy)
+        self.report_status = Label("", 11.5, level=3, wrap=True)
+        self._report_edit_style()
+        theme.changed.connect(self._report_edit_style)
+        page = self._wrap(
+            _Para("遇到 Bug 或有改进建议？填写下面的内容后点「在 GitHub 提交」，会在浏览器打开 GitHub 新建 Issue "
+                  "页面并自动填入标题与正文；同时会在 data/reports/ 保存一份本地副本。日志中的密钥类字段会自动打码。", 11.5, 3),
+            Label("问题类型", 12, level=2),
+            self.report_type,
+            Label("问题标题", 12, level=2),
+            self.report_title,
+            Label("问题描述", 12, level=2),
+            self.report_desc,
+            self.t_report_diag,
+            hbox(self.report_submit, self.report_copy, None, spacing=8),
+            self.report_status,
+            Label(f"反馈仓库：{REPO_URL.replace('https://', '')} · GitHub Issues", 11, level=3),
+            None,
+        )
+        return self._scroll_wrap(page)
+
+    def _report_edit_style(self):
+        e = getattr(self, "report_desc", None)
+        if e is None:
+            return
+        try:
+            e.setStyleSheet(
+                f"QPlainTextEdit{{background:{theme.qss_color(theme.card())};border:none;border-radius:14px;"
+                f"padding:10px 14px;color:{theme.qss_color(theme.text())};"
+                "selection-background-color:rgba(79,140,255,120)}"
+                "QScrollBar:vertical{width:6px;background:transparent}"
+                f"QScrollBar::handle:vertical{{background:{theme.qss_color(theme.text(0.25))};border-radius:3px}}"
+                "QScrollBar::add-line,QScrollBar::sub-line{height:0}")
+            pal = e.palette()
+            pal.setColor(QtGui.QPalette.ColorRole.PlaceholderText, theme.text3())
+            e.setPalette(pal)
+        except RuntimeError:
+            pass
+
+    def _report_diagnostics(self) -> str:
+        import platform
+        import PySide6
+        from ..core.config import cfg as _cfg, DATA_DIR
+        from ..core.version import VERSION, BUILD_DATE
+        lines = [
+            f"- 应用版本：v{VERSION} · {BUILD_DATE}",
+            f"- 系统：{platform.platform()}",
+            f"- Python：{platform.python_version()} · PySide6 {PySide6.__version__}",
+            f"- 主题：{_cfg.get('island.theme', 'auto')} · 灵动岛样式：{_cfg.get('island.style', 'snap')} · "
+            f"展开宽度：{_cfg.get('island.expand_width', 660)}px · 网格：{_cfg.get('dev.grid_step', 20)}px",
+        ]
+        try:
+            log = (DATA_DIR / "wisland.log").read_text(encoding="utf-8", errors="ignore")[-1200:].strip()
+        except OSError:
+            log = ""
+        if log:
+            log = re.sub(r"(?i)(api[_-]?key|token|secret|authorization|password)([\"'\s:=]+)([^\s\"'，,]{6,})",
+                         r"\1\2***", log)
+            lines += ["", "最近日志（截取）", "```", log, "```"]
+        return "\n".join(lines)
+
+    def _report_compose(self) -> tuple[str, str, str]:
+        typ = ["Bug 反馈", "功能建议", "其他问题"][self.report_type.index]
+        title = self.report_title.text().strip()
+        desc = self.report_desc.toPlainText().strip()
+        if not title:
+            title = desc.splitlines()[0][:32] if desc else typ
+        parts = [f"**问题类型**：{typ}", "", "### 问题描述", desc]
+        if self.t_report_diag.on:
+            parts += ["", "### 诊断信息", self._report_diagnostics()]
+        return typ, title, "\n".join(parts)
+
+    def _report_set_status(self, text: str, kind: str = "ok"):
+        col = {"ok": QtGui.QColor("#30d158"), "err": QtGui.QColor("#ff6b6b"),
+               "info": theme.text3()}.get(kind, theme.text3())
+        self.report_status.setText(text)
+        self.report_status.set_color(col)
+
+    def _open_report_url(self, url: str):
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+
+    def _report_submit(self):
+        desc = self.report_desc.toPlainText().strip()
+        if not desc:
+            self._report_set_status("请先填写问题描述。", "err")
+            self.report_desc.setFocus()
+            return
+        from ..core.config import DATA_DIR
+        from urllib.parse import quote
+        typ, title, body = self._report_compose()
+        saved = ""
+        try:
+            folder = DATA_DIR / "reports"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / time.strftime("report_%Y%m%d_%H%M%S.md")
+            path.write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
+            saved = str(path)
+        except OSError:
+            saved = ""
+        url = f"https://github.com/Dallas52020/wisland/issues/new?title={quote(title)}&body={quote(body)}"
+        self._report_url = url
+        self._open_report_url(url)
+        tail = f"；本地副本：{saved}" if saved else ""
+        self._report_set_status(f"已在浏览器打开 GitHub 新建 Issue 页面（{typ}）{tail}", "ok")
+
+    def _report_copy(self):
+        desc = self.report_desc.toPlainText().strip()
+        if not desc:
+            self._report_set_status("请先填写问题描述。", "err")
+            return
+        _typ, title, body = self._report_compose()
+        QtGui.QGuiApplication.clipboard().setText(f"# {title}\n\n{body}\n")
+        self._report_set_status("报告内容已复制到剪贴板，可粘贴到 GitHub Issues 或其他地方。", "ok")
 
     # ---------- 开发者模式 ----------
     def _apply_dev_visibility(self):
@@ -2275,7 +2475,7 @@ class SettingsPanel(QtWidgets.QWidget):
     # ---------- 两级导航 + Apple 式滑入（内置动画，可打断） ----------
     def _slide_to(self, index: int, direction: int, done=None):
         """内容从侧边滑入并淡显；窗口纹丝不动。随时可打断，从当前画面值接着动。"""
-        span = max(20.0, self.width() * 0.12)
+        span = max(20.0, self.stack.width() * 0.12)
         old = getattr(self, "_slide_group", None)
         cur_x, cur_op = direction * span, 0.0
         if old is not None:
@@ -2325,6 +2525,10 @@ class SettingsPanel(QtWidgets.QWidget):
         if done is not None:
             done()
 
+    def _set_active_category(self, cid: str | None):
+        for key, row in getattr(self, "category_rows", {}).items():
+            row.set_active(key == cid)
+
     def _open_category(self, cid: str):
         titles = {c[0]: c[1] for c in CATEGORIES}
         ids = [c[0] for c in CATEGORIES]
@@ -2332,12 +2536,21 @@ class SettingsPanel(QtWidgets.QWidget):
         self._sub = None
         self._current = cid
         self.title.setText(titles[cid])
-        self.back_btn.setVisible(True)
+        self.back_btn.setVisible(False)
+        self._set_active_category(cid)
         self._slide_to(idx, 1)
         if cid == "mount":
             self._refresh_mount_toggles()
         if cid == "update" and not getattr(self, "_update_checked", False):
             QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
+
+    def _open_island_settings(self):
+        """ISLAND_SETTINGS_SUBPAGE: 外观 → 灵动岛 子页。"""
+        self._sub = "island"
+        self._current = "appearance"
+        self.title.setText("灵动岛")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._island_settings_idx, 1)
 
     def _open_button_settings(self):
         """CONTAINER_BUTTON_SUBPAGE: 外观 → 按钮（最小容器）子页。"""
@@ -2372,19 +2585,21 @@ class SettingsPanel(QtWidgets.QWidget):
         self._slide_to(self._ap_page_idx, 1)
 
     def _go_root(self):
-        if self._sub in ("card", "page", "button", "capsule"):
+        if self._sub in ("island", "card", "page", "button", "capsule"):
             self._sub = None
             self._current = "appearance"
             self.title.setText("外观")
-            self.back_btn.setVisible(True)
+            self.back_btn.setVisible(False)
+            self._set_active_category("appearance")
             ids = [c[0] for c in CATEGORIES]
             self._slide_to(ids.index("appearance") + 1, -1)
             return
-        if self._sub == "update":
+        if self._sub in ("update", "report"):
             self._sub = None
             self._current = "system"
             self.title.setText("系统")
-            self.back_btn.setVisible(True)
+            self.back_btn.setVisible(False)
+            self._set_active_category("system")
             ids = [c[0] for c in CATEGORIES]
             self._slide_to(ids.index("system") + 1, -1)
             return
@@ -2392,7 +2607,8 @@ class SettingsPanel(QtWidgets.QWidget):
             self._sub = None
             self._current = "behavior"
             self.title.setText("行为")
-            self.back_btn.setVisible(True)
+            self.back_btn.setVisible(False)
+            self._set_active_category("behavior")
             ids = [c[0] for c in CATEGORIES]
             self._slide_to(ids.index("behavior") + 1, -1)
             return
@@ -2400,7 +2616,8 @@ class SettingsPanel(QtWidgets.QWidget):
             self._sub = None
             self._current = "mount"
             self.title.setText("功能挂载")
-            self.back_btn.setVisible(True)
+            self.back_btn.setVisible(False)
+            self._set_active_category("mount")
             ids = [c[0] for c in CATEGORIES]
             self._refresh_mount_toggles()
             self._slide_to(ids.index("mount") + 1, -1)
@@ -2410,6 +2627,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self._current = None
         self.title.setText("设置")
         self.back_btn.setVisible(False)
+        self._set_active_category(None)
         self._slide_to(0, -1)
 
     def set_bridge_status(self, online: bool):
@@ -2459,6 +2677,8 @@ class SettingsPanel(QtWidgets.QWidget):
             c = QtGui.QColor(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
         except Exception:  # noqa: BLE001
             pass
+        if theme.mode == "black" or theme.pal_name == "black":
+            c.setAlpha(255)   # BLACK_OPAQUE: 纯黑主题设置面板完全不透明，避免浅色控件透出桌面
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         p.setPen(QtGui.QPen(theme.rim_top(), 1))
         p.setBrush(c)

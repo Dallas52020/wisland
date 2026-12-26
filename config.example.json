@@ -23,7 +23,9 @@
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
     "translate": "Ctrl+Alt+J",
-    "clipboard": "Ctrl+Alt+V"
+    "clipboard": "Ctrl+Alt+V",
+    "station": "Ctrl+Alt+S",
+    "screenshot": "Ctrl+Alt+A"
   },
   "media": {
     "auto_show": true,

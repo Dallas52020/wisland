@@ -11,8 +11,51 @@ from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Segmented, Hoverable, IconButton, Label, LargeCard, LineEdit, PillButton, ScrollArea, TextEdit,
-                       frosted_card, glass_surface, hbox, painter,
-                       vbox)
+                       Themed, frosted_big_card, glass_surface, hbox, painter, big_card_radius,
+                       squircle_path, vbox)
+
+
+class ModeChip(Hoverable):
+    """翻译页左侧模式胶囊：宽 6 格 × 高 2 格，与天气页左侧城市胶囊同宽。"""
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.text = text
+        self.selected = False
+        try:
+            st = max(4, min(64, int(cfg.get("dev.grid_step", 20))))
+        except Exception:  # noqa: BLE001
+            st = 20
+        self.setFixedSize(st * 6, st * 2)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.selected:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.active_pill())
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        elif self._hover.x > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        p.setFont(ui_font(12.5, W.Medium))
+        p.setPen(theme.pill_text() if self.selected else theme.text(0.78))
+        p.drawText(QtCore.QRectF(r.x() + 16, r.y(), r.width() - 32, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text)
+
+
+class TransBigCard(QtWidgets.QWidget):
+    """翻译页大卡片：12×12 格（240×240 @ step20），与音乐 / 天气等大卡片同一材质与圆角。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        theme.changed.connect(self.update)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        frosted_big_card(p, r)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -22,6 +65,7 @@ class ClipRow(Hoverable):
     """一条剪贴板记录：点击复制；右侧图钉（置顶）和 X（删除）。"""
     pin_toggled = QtCore.Signal()
     delete_clicked = QtCore.Signal()
+    PAD = 24        # CLIP_PAD: 大卡片圆角统一后内容保持内收
 
     def __init__(self, item: dict, parent=None):
         super().__init__(parent)
@@ -29,9 +73,9 @@ class ClipRow(Hoverable):
         self.flash = 0.0
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
-        # CLIP_ROW_18x7: 卡片宽 18 格、高 7 格（360x140 @ step20）
+        # CLIP_ROW_12x12: 卡片 12×12 格（240×240 @ step20）
         _st = self._step()
-        self.setFixedSize(_st * 18, _st * 7)
+        self.setFixedSize(_st * 12, _st * 12)
 
     def _step(self) -> int:
         try:
@@ -45,10 +89,10 @@ class ClipRow(Hoverable):
         self._hot = None
 
     def _pin_rect(self):
-        return QtCore.QRectF(self.width() - 66, self.height() - 34, 26, 26)
+        return QtCore.QRectF(self.width() - self.PAD - 54, self.height() - 48, 28, 28)
 
     def _del_rect(self):
-        return QtCore.QRectF(self.width() - 36, self.height() - 34, 26, 26)
+        return QtCore.QRectF(self.width() - self.PAD - 28, self.height() - 48, 28, 28)
 
     def mouseMoveEvent(self, e):
         hot = "pin" if self._pin_rect().contains(e.position()) else "del" if self._del_rect().contains(e.position()) else None
@@ -88,10 +132,10 @@ class ClipRow(Hoverable):
         # CLIP_GLASS: 剪贴板卡片用液态玻璃（与主页卡片同材质）
         if self.flash:
             p.setBrush(theme.active_pill())
-            p.drawRoundedRect(r, 56, 56)
+            p.drawPath(squircle_path(r, big_card_radius(r)))
         else:
-            frosted_card(p, r, 56.0, boost=0.16 * self._hover.x)
-        body = QtCore.QRectF(r.x() + 12, r.y() + 12, r.width() - 24, r.height() - 48)
+            frosted_big_card(p, r, boost=0.16 * self._hover.x)
+        body = QtCore.QRectF(r.x() + self.PAD, r.y() + self.PAD, r.width() - self.PAD * 2, r.height() - self.PAD - 56)
         if self.flash:
             p.setFont(ui_font(14, W.DemiBold))
             p.setPen(theme.pill_text())
@@ -135,7 +179,7 @@ class ClipRow(Hoverable):
         # 底栏：时间 · 置顶 · 删除
         p.setFont(ui_font(10.5, num=True))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(r.x() + 14, r.bottom() - 34, 80, 30), Qt.AlignmentFlag.AlignVCenter,
+        p.drawText(QtCore.QRectF(r.x() + self.PAD, r.bottom() - 48, 80, 28), Qt.AlignmentFlag.AlignVCenter,
                    time.strftime("%H:%M", time.localtime(self.item.get("time", 0))))
         pinned = self.item.get("pinned")
         for rect, glyph, hot, base in ((self._pin_rect(), G.PIN if pinned else G.UNPIN, self._hot == "pin", 0.9 if pinned else 0.4),
@@ -155,25 +199,25 @@ class ClipboardPage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
         _st = self._step()
-        # CLIP_CLEAR_GLASS: 清空按钮 2×4 格（40×80）液态玻璃
-        clear = PillButton("清空", G.TRASH, height=_st * 2, glass=True)
-        clear.setFixedSize(_st * 4, _st * 2)
-        self.clear_btn = clear
-        clear.clicked.connect(lambda: ctx.clipboard.clear())
         self.sc = ScrollArea()
-        self.list = QtWidgets.QGridLayout(self.sc.inner)
-        # CLIP_18x18: 18x18 格卡片，左 1 格、卡间 1 格、右侧 3 格留给滚动条
-        _st = self._step()
-        self.list.setContentsMargins(max(0, _st - 12), max(0, _st - 6), max(0, _st * 3 - 12), _st)
-        self.list.setHorizontalSpacing(_st)
-        self.list.setVerticalSpacing(_st)
-        self.setLayout(vbox(hbox(None, clear, margins=(0, 0, max(0, _st - 12), 0)), (self.sc, 1), spacing=6))
+        # CLIP_HSTRIP: 单行 10×10 大卡片横向排列；隐藏滚动条，滚轮仍可左右滚动
+        self.sc.setWidgetResizable(False)
+        self.sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list = QtWidgets.QHBoxLayout(self.sc.inner)
+        self.list.setContentsMargins(max(0, _st - 12), 0, max(0, _st - 12), 0)
+        self.list.setSpacing(_st)
+        self.sc.horizontalScrollBar().setSingleStep(_st * 6)
+        self.sc.viewport().installEventFilter(self)
+        self.sc.inner.installEventFilter(self)
+        lay = vbox(self.sc, spacing=0)
+        lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.setLayout(lay)
         ctx.clipboard.changed.connect(self._changed)
         self._dirty = True
-        self._shown_n = len(ctx.clipboard.items())  # PAGE_AUTO_FIT: 实际条目数决定可见行数
+        self._shown_n = len(ctx.clipboard.items())  # PAGE_AUTO_FIT: 实际条目数决定页面高度
         self.height = self.content_height()
         self._just = None
-        # CLIP_18x18_FIX
 
     def _step(self) -> int:
         try:
@@ -183,51 +227,77 @@ class ClipboardPage(Page):
         return max(4, min(64, _v))
 
     def content_height(self) -> int:
-        """PAGE_AUTO_FIT: 按实际条目行数计算高度（最多显示 2 行，1–2 条 1 行、3–4 条 2 行、空为最小高度）。"""
+        """PAGE_AUTO_FIT: 有内容时固定为单行 10×10 卡片高度，空列表为最小高度。"""
         return self._page_h()
 
     def _page_h(self) -> int:
-        # CLIP_2ROWS: 最多两行卡片（2 列 × 2 行 = 4 个）：两行卡片 + 1 格行间距
+        # CLIP_HSTRIP: 仅一行 12×12 卡片高度
         st = self._step()
         n = max(0, int(getattr(self, "_shown_n", 0)))
         if n <= 0:
             return int(self.fit_min)
-        rows = min(2, max(1, (n + 1) // 2))
-        cards = rows * st * 7 + (rows - 1) * st
-        grid_pad = (st - 6) + st      # 网格容器上下边距，与 ContentsMargins 一致
-        return st * 2 + 6 + cards + grid_pad    # 顶部清空行 + 间距 6 + 卡片区
+        return st * 12
 
     def _changed(self):
         self._dirty = True
         if self.active:
             self.refresh()
 
+    def eventFilter(self, obj, ev):
+        if ev.type() == QtCore.QEvent.Type.Wheel:
+            d = ev.angleDelta().y() or ev.pixelDelta().y()
+            if not d:
+                d = ev.angleDelta().x() or ev.pixelDelta().x()
+            if d:
+                bar = self.sc.horizontalScrollBar()
+                bar.setValue(bar.value() - int(round(d / 120.0 * bar.singleStep())))
+            return True
+        if ev.type() == QtCore.QEvent.Type.ContextMenu and obj in (self.sc.viewport(), self.sc.inner):
+            self._blank_menu()
+            return True
+        return super().eventFilter(obj, ev)
+
     def refresh(self):
         self._dirty = False
         while self.list.count():
             it = self.list.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         q = ""
         n = 0
         for item in self.ctx.clipboard.items():
             if q and (item.get("kind") != "text" or q not in (item.get("text") or "").lower()):
                 continue
-            row = ClipRow(item)
+            row = ClipRow(item, self.sc.inner)
+            row.installEventFilter(self)
             iid = item["id"]
             row.clicked.connect(lambda iid=iid, row=row: self._copy(iid, row))
             row.pin_toggled.connect(lambda iid=iid, it=item: self.ctx.clipboard.pin(iid, not it.get("pinned")))
             row.delete_clicked.connect(lambda iid=iid: self.ctx.clipboard.remove(iid))
             row.right_clicked.connect(lambda item=item: self._item_menu(item))  # STATION_CLIP_INTEROP
-            self.list.addWidget(row, n // 2, n % 2)
+            self.list.addWidget(row)
             if self._just and self._just[0] == iid and time.monotonic() - self._just[1] < 0.9:
                 row.mark_copied()
             n += 1
-        self.list.setRowStretch(max(1, (n + 1) // 2), 1)
+        st = self._step()
+        inner = self.sc.inner
+        m = self.list.contentsMargins()
+        cw = st * 12
+        inner.setFixedSize(max(1, m.left() + m.right() + n * cw + max(0, n - 1) * self.list.spacing()),
+                           m.top() + m.bottom() + cw)
+        self.sc.setFixedHeight(m.top() + m.bottom() + cw)
         self.sc.setVisible(n > 0)
-        self.clear_btn.setVisible(n > 0)
         self._shown_n = n
-        self.set_height(self.content_height())        # PAGE_AUTO_FIT: 高度随实际内容行数变化
+        self.set_height(self.content_height())        # PAGE_AUTO_FIT: 单行横向列表，高度固定
+        QtCore.QTimer.singleShot(0, self._sync_scroll)
+
+    def _sync_scroll(self):
+        bar = self.sc.horizontalScrollBar()
+        bar.setRange(0, max(0, self.sc.inner.width() - self.sc.viewport().width()))
+        bar.setValue(min(bar.value(), bar.maximum()))
 
     def _copy(self, iid, row):
         """点击 = 复制到剪贴板（不粘贴）。"""
@@ -236,11 +306,29 @@ class ClipboardPage(Page):
         self.ctx.clipboard.copy(iid)
 
     def _item_menu(self, item: dict):
-        """STATION_CLIP_INTEROP: 剪贴板条目右键「存入中转站」。"""
+        """STATION_CLIP_INTEROP: 剪贴板条目右键菜单：存入中转站 / 删除这个 / 全部清空。"""
         from .system import styled_menu
         m = styled_menu(self)
         a = m.addAction("存入中转站")
-        a.triggered.connect(lambda item=item: self._to_station(item))
+        a.triggered.connect(lambda _c=False, item=item: self._to_station(item))
+        m.addSeparator()
+        d = m.addAction("删除这个")
+        d.triggered.connect(lambda _c=False, iid=item.get("id"): self.ctx.clipboard.remove(iid))
+        c = m.addAction("全部清空")
+        c.triggered.connect(lambda _c=False: self.ctx.clipboard.clear())
+        isl = getattr(self.ctx, "island", None)
+        if isl is not None:
+            isl.locks.add("menu")
+            m.aboutToHide.connect(lambda: isl.locks.discard("menu"))
+        m.popup(QtGui.QCursor.pos())
+
+    def _blank_menu(self):
+        """剪贴板空白处右键菜单：全部清空。"""
+        from .system import styled_menu
+        m = styled_menu(self)
+        c = m.addAction("全部清空")
+        c.setEnabled(bool(self.ctx.clipboard.items()))
+        c.triggered.connect(lambda: self.ctx.clipboard.clear())
         isl = getattr(self.ctx, "island", None)
         if isl is not None:
             isl.locks.add("menu")
@@ -728,12 +816,14 @@ class TranslatePage(Page):
         super().__init__(ctx)
         self.req = -1
         _st = self._step()
-        # TRANS_TEXT_GRID: 输入框 11 格宽 × 1 格高（单行细条）
-        self.input = TextEdit("日语", px=12, pad=(8, 10))
-        self.input.setFixedHeight(_st * 7)  # TRANS_INPUT_7CELL: 输入框 7 格高
-        self.input.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)  # TRANS_INPUT_FULLW: 宽度铺满整行，左右各留 1 格由页面边距保证
+        # TRANS_BIG_CARD: 输入框与译文框均为 12×12 大卡片
+        self.input = TextEdit("日语", px=12.5, pad=(0, 0))
+        self.input.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.input.focus_wanted.connect(self.want_focus)
         self.input.submit.connect(self.go)
+        self.input_card = TransBigCard()
+        self.input_card.setFixedSize(_st * 12, _st * 12)
+        self.input_card.setLayout(vbox(self.input, margins=(18, 16, 18, 16)))
         go = PillButton("", G.TRANSLATE, height=_st * 2, primary=True, glass=True)
         go.setFixedSize(_st * 4, _st * 2)
         go.setToolTip("翻译")
@@ -742,10 +832,12 @@ class TranslatePage(Page):
         clipb.setFixedSize(_st * 4, _st * 2)
         clipb.setToolTip("翻译剪贴板")
         clipb.clicked.connect(lambda: ctx.actions.translate_clipboard(show_page=True))
+        self.go_btn = go
+        self.clip_btn = clipb
         self.copy = IconButton(G.COPY, 30, 13, "复制译文")
         self.copy.clicked.connect(self._copy)
-        self.out_card = LargeCard()  # TRANS_CARD_INDEP: 翻译页大卡片独立绘制（平面圆角矩形 20px）
-        self.out_card.setFixedHeight(_st * 7)  # TRANS_CARD_7CELLS: 大卡片高 7 格（默认 140px）
+        self.out_card = TransBigCard()
+        self.out_card.setFixedSize(_st * 12, _st * 12)
         self.out = QtWidgets.QLabel()
         self.out.setWordWrap(True)
         self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -758,10 +850,16 @@ class TranslatePage(Page):
         lay.addStretch(1)
         self.state = Label("", 11, level=3)
         self.out_card.setLayout(vbox(hbox(self.state, None, self.copy),
-                                     (sc, 1), spacing=2, margins=(14, 6, 8, 10)))
+                                     (sc, 1), spacing=4, margins=(18, 12, 12, 14)))
+        cards_row = QtWidgets.QHBoxLayout()
+        cards_row.setContentsMargins(0, 0, 0, 0)
+        cards_row.setSpacing(0)
+        cards_row.addWidget(self.input_card)
+        cards_row.addSpacing(_st)
+        cards_row.addWidget(self.out_card)
+        cards_row.addStretch(1)
         text_w = QtWidgets.QWidget()
-        text_w.setLayout(vbox(self.input, hbox(go, _st, clipb, None, spacing=0), self.out_card, None,
-                             spacing=_st, margins=(0, 0, 0, 0)))
+        text_w.setLayout(vbox(cards_row, None, spacing=_st, margins=(0, 0, 0, 0)))
         self.text_w = text_w
 
         # 实时字幕（移植自译声：系统声音 → 日语识别 → 翻译）
@@ -794,18 +892,22 @@ class TranslatePage(Page):
         self.book = WordbookView(ctx, self.lookup)
         self.book.want_focus(self.want_focus)
 
-        self.mode = Segmented(["文本", "实时字幕", "单词本"], height=_st * 2, track=True)  # TRANS_MODE_TRACK # TRANS_MODE_2CELL: 这一栏 2 格高
-        self.mode.setFixedWidth(240)
-        self.modes = QtWidgets.QStackedWidget()
+        # TRANS_MODE_CHIPS: 左侧模式胶囊列表，仿照天气页左侧城市选择列（6×2 格、间距 1 格）
+        self._mode_index = 0
+        self.mode_chips: list[ModeChip] = []
+        for i, label in enumerate(("文本", "实时字幕", "单词本")):
+            chip = ModeChip(label, self)
+            chip.selected = (i == 0)
+            chip.clicked.connect(lambda i=i: self._select_mode(i))
+            self.mode_chips.append(chip)
+        self.modes = QtWidgets.QStackedWidget(self)
         self.modes.addWidget(text_w)
         self.modes.addWidget(live_w)
         self.modes.addWidget(self.book)
-        self.mode.changed.connect(self._on_mode)
         self.book.height_changed.connect(self._sync_height)
-        # TRANS_GRID_ALIGN: 模式区固定高度顶对齐，多余高度全部留给末尾拉伸，避免布局把内容向下挤偏
-        self.setLayout(vbox(hbox(self.mode, None), self.modes, None, spacing=_st,
-                            margins=(max(0, _st - 12), 0, max(0, _st - 12), 0)))  # TRANS_MODE_2CELL
-        self._sync_height()  # TRANS_PAGE_FIT: 页面高度跟随当前模式内容
+        for w in (go, clipb):
+            w.setParent(self)
+        self._place_layout()  # TRANS_PAGE_FIT: 页面高度跟随当前模式内容
 
         lv = ctx.live
         lv.segment.connect(self.view.on_segment)
@@ -830,11 +932,55 @@ class TranslatePage(Page):
         self.input.textChanged.connect(self._sync_clear)
         self.input.installEventFilter(self)
 
+    def _select_mode(self, i: int):
+        i = int(clamp(i, 0, len(self.mode_chips) - 1))
+        self._mode_index = i
+        for k, chip in enumerate(self.mode_chips):
+            chip.selected = (k == i)
+            chip.update()
+        self._on_mode(i)
+
     def _on_mode(self, i: int):
+        i = int(clamp(i, 0, len(self.mode_chips) - 1))
+        self._mode_index = i
+        for k, chip in enumerate(self.mode_chips):
+            chip.selected = (k == i)
+            chip.update()
         self.modes.setCurrentIndex(i)
         if i == 2 and self.book._dirty:
             self.book.refresh()
         self._sync_height()
+
+    def _place_layout(self):
+        """TRANS_MODE_CHIPS: 左侧 6×2 格模式胶囊列 + 右上角操作按钮 + 右侧模式内容区，全部对齐网格。"""
+        st = self._step()
+        ox = max(0, st - 12)
+        gap = st
+        cw, ch = st * 6, st * 2
+        for i, chip in enumerate(self.mode_chips):
+            chip.setFixedSize(cw, ch)
+            chip.move(ox, i * (ch + gap))
+            chip.show()
+            chip.raise_()
+        bw, bh = st * 4, st * 2
+        self.go_btn.setFixedSize(bw, bh)
+        self.clip_btn.setFixedSize(bw, bh)
+        clip_x = max(ox + cw + gap, self.width() - ox - bw)
+        go_x = clip_x - gap - bw
+        self.go_btn.move(go_x, 0)
+        self.clip_btn.move(clip_x, 0)
+        self.go_btn.show()
+        self.clip_btn.show()
+        self.go_btn.raise_()
+        self.clip_btn.raise_()
+        x = ox + cw + gap
+        sw = max(st * 12, go_x - gap - x)
+        self.modes.setGeometry(x, 0, sw, max(1, self.modes.height()))
+        self._sync_height()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_layout()
 
     def _sync_height(self):
         """TRANS_PAGE_FIT: 页面高度随当前模式内容变化（文本 / 实时字幕 / 单词本各自按内容定高）。"""
@@ -847,14 +993,14 @@ class TranslatePage(Page):
         else:
             ch = self.book.natural_height()
         self.modes.setFixedHeight(ch)
-        total = st * 2 + st + ch
-        self.set_height(st * math.ceil(total / st - 1e-6))
+        total = max(st * 8, st * math.ceil(ch / st - 1e-6))
+        self.set_height(total)
 
     def on_show(self):
         super().on_show()
-        if self.mode.index == 2 and self.book._dirty:
+        if self._mode_index == 2 and self.book._dirty:
             self.book.refresh()
-        self._sync_height()
+        self._place_layout()
 
     def lookup(self, word: str, ctx: dict):
         if not word:
@@ -873,7 +1019,7 @@ class TranslatePage(Page):
         self._place_clear()
 
     def _place_clear(self):
-        self.clear_btn.move(self.input.width() - self.clear_btn.width() - 6, 2)
+        self.clear_btn.move(self.input.width() - self.clear_btn.width() - 2, 0)
         self.clear_btn.raise_()
 
     def eventFilter(self, obj, ev):
@@ -889,8 +1035,7 @@ class TranslatePage(Page):
         self.state.setText("")
 
     def show_live(self):
-        self.mode.set_index(1)
-        self.modes.setCurrentIndex(1)
+        self._select_mode(1)
 
     def _dl_state(self, on: bool):
         self.live_btn.set_text("取消下载" if on else "开始聆听")
