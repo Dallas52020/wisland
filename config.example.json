@@ -5,6 +5,7 @@
     "screen": 0,
     "screen_name": "",
     "hidden_pages": [],
+    "page_order": [],
     "theme": "auto",
     "hide_fullscreen": false,
     "hover_expand_ms": 120,
@@ -16,9 +17,70 @@
     "expand_mode": "hover",
     "pinned": false,
     "compact_view": "clock",
+    "ball_enabled": true,
+    "ball_mounted": [
+      "clock",
+      "weather",
+      "date",
+      "music"
+    ],
+    "ball_available": [
+      "clock",
+      "weather",
+      "date",
+      "music"
+    ],
+    "ball_current": "clock",
+    "ball_loop": false,
+    "clock_seconds": true,
+    "clock_center": false,
+    "clock_ball_style": "digits",
+    "clock_ampm": false,
+    "weather_items": [
+      "temp"
+    ],
+    "weather_ball_item": "temp",
     "edge_strip": false,
     "auto_cycle_s": 30,
-    "passthrough": false
+    "passthrough": false,
+    "always_on_top": true,
+    "style": "snap",
+    "center_locked": false,
+    "corner_radius": 30.0,
+    "expand_width": 660.0,
+    "last_tab": ""
+  },
+  "dev": {
+    "enabled": false,
+    "grid_on": false,
+    "grid_step": 20,
+    "pet_border": true
+  },
+  "settings": {
+    "remember_pos": false,
+    "win_pos": null
+  },
+  "home": {
+    "show_media": true,
+    "show_actions": true,
+    "show_pet": true,
+    "show_launcher": true,
+    "show_ask": true
+  },
+  "ui": {
+    "card_glass_enabled": true,
+    "card_squircle_n": 3.5,
+    "card_radius_large": 56.0,
+    "card_radius_small": 48.0,
+    "card_scrim_top": 236.0,
+    "card_scrim_fade": 0.72,
+    "card_glow_top": 112.0,
+    "card_glow_bottom": 46.0,
+    "card_glow_width": 1.1,
+    "card_rim_glow_width": 1.6,
+    "card_rim_alpha": 30.0,
+    "card_glass_boost": 0.0,
+    "island_edge_width": 1.2
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
@@ -38,7 +100,8 @@
       "zen",
       "msedge",
       "firefox"
-    ]
+    ],
+    "playlist_dir": ""
   },
   "notify": {
     "toast_apps": {
@@ -115,7 +178,8 @@
     "api_key": "",
     "base_url": "https://api.deepseek.com",
     "model": "deepseek-flash",
-    "import_from": ""
+    "import_from": "",
+    "live_app": ""
   },
   "apps": {
     "restore_hotkey": {
@@ -166,13 +230,40 @@
     "player_title": "",
     "source": ""
   },
+  "workbench": {
+    "layout": {},
+    "layout_ver": 1
+  },
+  "controls": {
+    "layout": {},
+    "layout_ver": 1
+  },
+  "station": {
+    "drag_action": "copy",
+    "warn_count": 20,
+    "min_free_gb": 1.0
+  },
   "clipboard": {
     "max": 10
+  },
+  "recorder": {
+    "audio_source": "mic"
   },
   "launcher": [
     {
       "name": "文件资源管理器",
       "path": "C:/Windows/explorer.exe"
     }
-  ]
+  ],
+  "onboarding": {
+    "completed": false,
+    "skipped": false,
+    "version": "",
+    "completed_at": ""
+  },
+  "preset_import": {
+    "last_import_at": "",
+    "source_version": "",
+    "unknown": {}
+  }
 }

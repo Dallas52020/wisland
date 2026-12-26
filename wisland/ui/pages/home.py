@@ -1208,6 +1208,8 @@ class MessagesPage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.sel_kind = "qq"
+        # MSG_NOTIFY_TOP: 最近出现弹窗 / 消息通知的来源排在最上面
+        self._order: list[str] = [a[0] for a in MESSAGE_APPS]
         self.chips: dict[str, MessageChip] = {}
         for kind, name, glyph in MESSAGE_APPS:
             c = MessageChip(kind, name, glyph, self)
@@ -1246,7 +1248,7 @@ class MessagesPage(Page):
         ox = max(0, st - 12)
         gap = st
         lw, lh = st * 6, st * 2
-        for i, (kind, _n, _g) in enumerate(MESSAGE_APPS):
+        for i, kind in enumerate(self._order):
             c = self.chips[kind]
             c.setFixedSize(lw, lh)
             c.move(ox, i * (lh + gap))
@@ -1295,9 +1297,23 @@ class MessagesPage(Page):
         for k in list(self.ctx.notify.counts):
             self.ctx.notify.clear(k)
 
+    def _derive_order(self, hist: list[dict]) -> list[str]:
+        """MSG_NOTIFY_TOP: 按各来源最近一次弹窗 / 消息通知时间倒序；没有通知的来源保持默认顺序。"""
+        default = [a[0] for a in MESSAGE_APPS]
+        latest: dict[str, float] = {}
+        for h in hist:
+            kind = h.get("kind")
+            if kind in self.chips and kind not in latest:
+                latest[kind] = float(h.get("time") or 0)
+        return sorted(default, key=lambda k: (0, -latest[k]) if k in latest else (1, default.index(k)))
+
     def refresh(self):
         counts = self.ctx.notify.counts or {}
         hist = list(self.ctx.notify.history)
+        order = self._derive_order(hist)
+        if order != self._order:
+            self._order = order
+            self._place_layout()
         for kind, c in self.chips.items():
             c.set_count(int(counts.get(kind, 0) or 0))
             c.selected = (kind == self.sel_kind)

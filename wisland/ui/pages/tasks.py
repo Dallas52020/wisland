@@ -5,7 +5,6 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.config import cfg
-from ...services.tasks import CATEGORIES
 from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS, button_path, button_size
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import Hoverable, IconButton, Label, LineEdit, ScrollArea, frosted_big_card, hbox, painter, vbox
@@ -379,6 +378,37 @@ class TaskListWindow(QtWidgets.QWidget):
         super().closeEvent(e)
 
 
+class TaskAddListButton(Hoverable):
+    """添加清单按钮：与分类胶囊同单位 6×2 格，仿照天气页左侧「添加城市」胶囊。"""
+    GROW = 0.0
+
+    def __init__(self, text: str = "添加清单", parent=None):
+        super().__init__(parent)
+        self.text = text
+        st = _grid_step()
+        self.setFixedSize(st * 6, st * 2)
+        self.setToolTip(text)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QtGui.QPen(theme.outline()))
+        p.setBrush(QtGui.QColor(theme.card(1.0 + 0.6 * self._hover.x)))
+        p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        f = ui_font(12.5, W.Medium)
+        p.setFont(f)
+        tw = QtGui.QFontMetrics(f).horizontalAdvance(self.text)
+        iw = 16
+        x = r.center().x() - (iw + 6 + tw) / 2.0
+        p.setFont(icon_font(iw))
+        p.setPen(theme.text(0.78 + 0.22 * min(1.0, max(0.0, self._hover.x))))
+        p.drawText(QtCore.QRectF(x, r.y(), iw, r.height()), Qt.AlignmentFlag.AlignCenter, G.ADD)
+        p.setFont(f)
+        p.setPen(theme.text2())
+        p.drawText(QtCore.QRectF(x + iw + 6, r.y(), tw + 4, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text)
+
+
 class TaskPage(Page):
     key, glyph, title, height = "todo", G.CHECK, "任务清单", 240
     auto_fit = True
@@ -387,21 +417,61 @@ class TaskPage(Page):
         super().__init__(ctx)
         self.svc = ctx.tasks
         self._st = _grid_step()
+        self.lists: list[dict] = self.svc.lists()
         self.chips: dict[str, TaskCategoryChip] = {}
         self.cards: dict[str, TaskPreviewCard] = {}
         self.windows: dict[str, TaskListWindow] = {}
-        for cid, name in CATEGORIES:
+        for item in self.lists:
+            self._ensure_list_widgets(item)
+        self.add_list_btn = TaskAddListButton("添加清单", self)
+        self.add_list_btn.clicked.connect(self._start_add_list)
+        self.add_list_edit = LineEdit("清单名称，按回车确认", self)
+        self.add_list_edit.hide()
+        self.add_list_edit.setFixedHeight(self._st * 2)
+        self.add_list_edit.set_radius(self._st)
+        self.add_list_edit.setMinimumWidth(0)
+        self.add_list_edit.focus_wanted.connect(self.want_focus)
+        self.add_list_edit.returnPressed.connect(self._do_add_list)
+        self.add_list_edit.installEventFilter(self)
+        self._place_layout()
+        self.svc.changed.connect(self._refresh)
+        self._refresh()
+
+    def _ensure_list_widgets(self, item: dict):
+        cid, name = item["id"], item["name"]
+        if cid not in self.chips:
             chip = TaskCategoryChip(cid, name, self)
             chip.clicked.connect(lambda cid=cid: self._open_window(cid))
             self.chips[cid] = chip
             card = TaskPreviewCard(cid, name, self)
             card.clicked.connect(lambda cid=cid: self._open_window(cid))
             self.cards[cid] = card
-        self._place_layout()
-        self.svc.changed.connect(self._refresh)
-        self._refresh()
+        else:
+            if self.chips[cid].title != name:
+                self.chips[cid].title = name
+                self.chips[cid].update()
+            if self.cards[cid].title != name:
+                self.cards[cid].title = name
+                self.cards[cid].update()
 
-    def _bounds_cols(self, st: int) -> tuple[int, int]:
+    def _sync_lists(self):
+        new_lists = self.svc.lists()
+        changed = [x["id"] for x in new_lists] != [x["id"] for x in self.lists]
+        self.lists = new_lists
+        valid = set()
+        for item in new_lists:
+            valid.add(item["id"])
+            self._ensure_list_widgets(item)
+        for cid, chip in self.chips.items():
+            if cid not in valid:
+                chip.hide()
+        for cid, card in self.cards.items():
+            if cid not in valid:
+                card.hide()
+        if changed:
+            self._place_layout()
+
+    def _blocks_cols(self, st: int) -> tuple[int, int]:
         w = 0
         if self.island is not None:
             try:
@@ -418,26 +488,42 @@ class TaskPage(Page):
         return max(1, (cols_cells + BIG_GAP_CELLS) // BIG_PITCH_CELLS), ox
 
     def _place_layout(self):
-        """TASK_PREVIEW_GRID: 左侧纵向分类胶囊列 + 右侧每个分类一张 12×12 预览大卡片。"""
+        """TASK_PREVIEW_GRID: 左侧纵向清单胶囊列 + 添加清单按钮 + 右侧每个清单一张 12×12 预览大卡片。"""
         st = _grid_step()
         self._st = st
-        cols, ox = self._bounds_cols(st)
-        lw = st * 6
+        _cols, ox = self._blocks_cols(st)
+        lw, lh = st * 6, st * 2
         cw = st * 12
         gap = st
-        for i, (cid, _name) in enumerate(CATEGORIES):
-            chip = self.chips[cid]
-            chip.setFixedSize(lw, st * 2)
-            chip.move(ox, i * (st * 2 + gap))
+        for i, item in enumerate(self.lists):
+            chip = self.chips[item["id"]]
+            chip.setFixedSize(lw, lh)
+            chip.move(ox, i * (lh + gap))
             chip.show()
             chip.raise_()
+        add_y = len(self.lists) * (lh + gap)
+        self.add_list_btn.setFixedSize(lw, lh)
+        self.add_list_btn.move(ox, add_y)
+        self.add_list_btn.raise_()
+        self.add_list_edit.setFixedSize(lw, lh)
+        self.add_list_edit.set_radius(st)
+        self.add_list_edit.move(ox, add_y)
+        self.add_list_edit.raise_()
         x0 = ox + lw + gap
-        fit_gap = gap if (x0 + len(CATEGORIES) * cw + max(0, len(CATEGORIES) - 1) * gap) <= self.width() - gap else 0
-        for i, (cid, _name) in enumerate(CATEGORIES):
-            card = self.cards[cid]
+        avail = max(cw, self.width() - x0 - ox)
+        cols_n = max(1, min(len(self.lists) or 1, (avail + gap) // (cw + gap)))
+        rows = 0
+        for i, item in enumerate(self.lists):
+            r, col = divmod(i, cols_n)
+            rows = max(rows, r + 1)
+            card = self.cards[item["id"]]
             card.setFixedSize(cw, cw)
-            card.move(x0 + i * (cw + fit_gap), 0)
-        self.set_height(cw)
+            card.move(x0 + col * (cw + gap), r * (cw + gap))
+            card.show()
+            card.raise_()
+        cards_bottom = rows * cw + max(0, rows - 1) * gap if rows else 0
+        left_bottom = add_y + lh
+        self.set_height(max(cards_bottom, left_bottom))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -453,7 +539,9 @@ class TaskPage(Page):
         self._refresh()
 
     def _refresh(self):
-        for cid, _name in CATEGORIES:
+        self._sync_lists()
+        for item in self.lists:
+            cid = item["id"]
             items = self.svc.items(cid)
             self.cards[cid].set_items(items)
             self.chips[cid].set_count(len(items))
@@ -462,8 +550,39 @@ class TaskPage(Page):
                 self.chips[cid].selected = True
                 self.chips[cid].update()
 
+    def _start_add_list(self):
+        self.add_list_btn.hide()
+        self.add_list_edit.clear()
+        self.add_list_edit.show()
+        self._place_layout()
+        self.want_focus()
+        self.add_list_edit.setFocus()
+
+    def _end_add_list(self):
+        self.add_list_edit.hide()
+        self.add_list_btn.show()
+        self._place_layout()
+        if self.island is not None:
+            self.island.release_focus()
+
+    def _do_add_list(self):
+        name = self.add_list_edit.text().strip()
+        if name:
+            self.svc.add_list(name)
+        self._end_add_list()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.add_list_edit and ev.type() == QtCore.QEvent.Type.KeyPress \
+                and ev.key() == Qt.Key.Key_Escape:
+            self._end_add_list()
+            return True
+        if obj is self.add_list_edit and ev.type() == QtCore.QEvent.Type.FocusOut \
+                and not self.add_list_edit.text().strip():
+            self._end_add_list()
+        return super().eventFilter(obj, ev)
+
     def _open_window(self, cid: str):
-        name = dict(CATEGORIES).get(cid, cid)
+        name = next((x["name"] for x in self.lists if x["id"] == cid), cid)
         win = self.windows.get(cid)
         if win is not None:
             try:

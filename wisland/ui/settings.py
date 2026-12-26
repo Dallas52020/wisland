@@ -37,7 +37,6 @@ CATEGORIES = [
     ("system", "系统", "gear", "配置 · 目录 · 更新 · 反馈"),
     ("version", "版本", "info", "版本信息 · 更新记录"),
     ("dev", "开发者", "cpu", "调试 · 日志 · 配置"),
-    ("test", "测试", "sliders", "液态玻璃控件样张"),  # TRIAL_PAGE_01
 ]
 
 
@@ -1231,6 +1230,8 @@ class SettingsPanel(QtWidgets.QWidget):
         # UPDATE_IN_SYSTEM: 软件更新不再是根分类，作为「系统 → 软件更新」子页加入栈
         self._update_idx = self.stack.addWidget(self.detail_pages["update"])
         self._report_idx = self.stack.addWidget(self.detail_pages["report"])  # REPORT_ISSUE
+        # TRIAL_DEV_SUBPAGE: 液态玻璃控件测试样张迁入「开发者」入口，不再作为普通一级分类
+        self._test_idx = self.stack.addWidget(self.detail_pages["test"])
         # BALL_MOUNT: 行为 → 灵动球 子页
         self._ball_idx = self.stack.addWidget(self._page_ball())
         # FUNC_ENTRY: 功能挂载 → 各功能子页（时钟含细化设置）
@@ -2057,10 +2058,72 @@ class SettingsPanel(QtWidgets.QWidget):
         # REPORT_ISSUE: 报告问题入口放到「系统」页（软件更新上方）
         self.report_entry = CategoryRow("__report__", "报告问题", "report", "反馈 Bug · 功能建议 · 附带诊断信息")
         self.report_entry.clicked.connect(lambda _cid: self._open_report_settings())
-        return self._wrap(self.report_entry, self.update_entry,
+        # ONBOARDING: 首次引导入口 + 恢复默认设置（重置后会重新触发引导）
+        self.guide_entry = CategoryRow("__guide__", "使用引导", "info", "重新查看首次启动引导")
+        self.guide_entry.clicked.connect(lambda _cid: self.cb.get("show_onboarding", lambda: None)())
+        self.reset_btn = PillButton("恢复默认设置", height=28)
+        self.reset_btn.clicked.connect(lambda: self.cb.get("reset_config", lambda: None)())
+        # PRESET_IMPORT_EXPORT: 设置预设 JSON 导入 / 导出入口
+        b_export_preset = PillButton("导出设置预设 JSON", height=28)
+        b_export_preset.clicked.connect(self._export_preset_dialog)
+        b_import_preset = PillButton("导入设置预设 JSON", height=28)
+        b_import_preset.clicked.connect(self._import_preset_dialog)
+        self.preset_status = Label("", 11.5, level=3, wrap=True)
+        st = self.cb.get("get_preset_status", lambda: None)()
+        if isinstance(st, (list, tuple)) and len(st) == 2:
+            self._set_preset_status(bool(st[0]), str(st[1]))
+        return self._wrap(self.guide_entry, self.report_entry, self.update_entry,
+                          Label("预设导入 / 导出（JSON）", 12, level=2),
+                          _Para("把当前设置导出为 JSON 预设，可在其他设备导入并自动应用；"
+                                "导入前会自动备份当前配置，设备专属路径不会写入预设。预设中的 API Key 为明文，请勿公开分享。",
+                                11.5, 3),
+                          hbox(b_export_preset, b_import_preset, None, spacing=6),
+                          self.preset_status,
                           Label("维护", 12, level=2),
                           hbox(b_edit, b_reload, b_data, None, spacing=6),
-                          Label("高级", 12, level=2), self.t_remember, self.t_dev, None)
+                          Label("高级", 12, level=2), self.t_remember, self.t_dev,
+                          hbox(self.reset_btn, None, spacing=6), None)
+
+    def _set_preset_status(self, ok: bool, text: str):
+        box = getattr(self, "preset_status", None)
+        if box is None:
+            return
+        box.set_color(QtGui.QColor("#30d158") if ok else QtGui.QColor("#ff6b6b"))
+        box.setText(text or "")
+
+    @staticmethod
+    def _preset_dir() -> str:
+        home = os.path.expanduser("~")
+        docs = os.path.join(home, "Documents")
+        return docs if os.path.isdir(docs) else home
+
+    def _export_preset_dialog(self):
+        from ..core.version import VERSION
+        default = os.path.join(self._preset_dir(), f"whisland-preset-v{VERSION}-{time.strftime('%Y%m%d')}.json")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(None, "导出设置预设", default, "JSON 预设文件 (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        ok, msg = self.cb.get("export_settings_preset", lambda p: (False, "导出功能不可用"))(path)
+        self._set_preset_status(bool(ok), str(msg))
+        if self.cb.get("set_preset_status"):
+            self.cb["set_preset_status"](bool(ok), str(msg))
+
+    def _import_preset_dialog(self):
+        default_dir = self._preset_dir()
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(None, "导入设置预设", default_dir,
+                                                       "JSON 预设文件 (*.json);;所有文件 (*)")
+        if not path:
+            return
+        ok, msg = self.cb.get("import_settings_preset", lambda p: (False, "导入功能不可用"))(path)
+        if not ok:
+            self._set_preset_status(False, str(msg))
+            if self.cb.get("set_preset_status"):
+                self.cb["set_preset_status"](False, str(msg))
+        # 成功时由应用层刷新设置面板并在新的系统页显示结果
+        else:
+            self._set_preset_status(True, str(msg))
 
     def _open_update_settings(self):
         """UPDATE_IN_SYSTEM: 系统 → 软件更新 子页。"""
@@ -2415,13 +2478,62 @@ class SettingsPanel(QtWidgets.QWidget):
         b_edit.clicked.connect(self.cb["edit_config"])
         b_restart = PillButton("重启程序", height=28)
         b_restart.clicked.connect(self.cb["restart"])
-        return self._wrap(Label("调试信息", 12, level=2), self.dev_info,
-                          Label("界面对齐", 12, level=2),
-                          self.t_grid,
-                          self.t_pet_border,
-                          hbox(Label("网格间距", 12, level=2), self.grid_spin, None, spacing=8),
-                          Label("工具", 12, level=2),
-                          hbox(b_log, b_edit, b_restart, None, spacing=6), None)
+        # DEV_TEST_CENTER: 测试与引导工具集中放在开发者入口（仅内测 / 测试 / 开发验证）
+        self.onboarding_state = Label("", 11.5, level=2, wrap=True)
+        b_rerun = PillButton("重跑引导界面", height=28)
+        b_rerun.clicked.connect(self._confirm_rerun_onboarding)
+        b_reset_all = PillButton("重置全部配置并重跑引导", height=28)
+        b_reset_all.clicked.connect(lambda: self.cb.get("reset_config", lambda: None)())
+        self.test_entry = CategoryRow("__test__", "控件测试样张", "sliders", "液态玻璃 开关 / 滑块 / 分段 / 按钮预览")
+        self.test_entry.clicked.connect(lambda _cid: self._open_test_settings())
+        return self._wrap(
+            Label("调试信息", 12, level=2), self.dev_info,
+            Label("引导与测试（仅内测 / 开发验证）", 12, level=2),
+            _Para("以下功能仅用于内测、测试或开发验证，普通用户无需操作。", 11.5, 3),
+            self.onboarding_state,
+            self.test_entry,
+            hbox(b_rerun, b_reset_all, None, spacing=6),
+            Label("界面对齐", 12, level=2),
+            self.t_grid,
+            self.t_pet_border,
+            hbox(Label("网格间距", 12, level=2), self.grid_spin, None, spacing=8),
+            Label("工具", 12, level=2),
+            hbox(b_log, b_edit, b_restart, None, spacing=6), None)
+
+    def _open_test_settings(self):
+        """TRIAL_DEV_SUBPAGE: 开发者 → 控件测试样张 子页（原「测试」一级入口）。"""
+        self._sub = "test"
+        self._current = "dev"
+        self.title.setText("测试")
+        self.back_btn.setVisible(True)
+        self._slide_to(self._test_idx, 1)
+
+    def _confirm_rerun_onboarding(self):
+        """DEV_RERUN_ONBOARDING: 仅重置引导状态并立即重开引导，不改其他已保存设置。
+
+        RERUN_CONFIRM_NONBLOCK: 使用自绘置顶非阻塞确认弹窗，避免原生 QMessageBox
+        被置顶设置面板遮挡却阻塞主线程，导致程序看似卡死。
+        """
+        from .confirm import ConfirmDialog
+        msg = ("立即重新运行首次启动引导，方便反复测试展示、跳转、配置保存与完成状态。\n\n"
+               "只会清除「引导已完成」状态并重新打开引导，不会清除已保存的主题、外观、快捷键等其他设置。\n"
+               "如确实要恢复全部默认配置，请使用「重置全部配置并重跑引导」。")
+        prev = getattr(self, "_confirm_dialog", None)
+        if prev is not None:
+            try:
+                prev.close()
+            except RuntimeError:
+                pass
+        dlg = ConfirmDialog(self, "重跑引导界面", msg, confirm_text="重跑引导", cancel_text="取消")
+        dlg.confirmed.connect(lambda: self.cb.get("rerun_onboarding", lambda: None)())
+
+        def _closed():
+            if getattr(self, "_confirm_dialog", None) is dlg:
+                self._confirm_dialog = None
+
+        dlg.closed.connect(_closed)
+        self._confirm_dialog = dlg
+        dlg.show_centered()
 
     # ---------- 测试：液态玻璃控件样张（TRIAL_PAGE_01） ----------
     def _page_test(self):
@@ -2465,6 +2577,13 @@ class SettingsPanel(QtWidgets.QWidget):
             self.dev_info.setText(str(self.cb.get("get_debug_info", lambda: "—")()))
         except Exception:  # noqa: BLE001
             self.dev_info.setText("读取失败")
+        try:
+            state_box = getattr(self, "onboarding_state", None)
+            if state_box is not None:
+                state = str(self.cb.get("get_onboarding_status", lambda: "—")())
+                state_box.setText(f"当前引导状态：{state}")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_grid_toggle(self, on: bool):
         try:
@@ -2602,6 +2721,15 @@ class SettingsPanel(QtWidgets.QWidget):
             self._set_active_category("system")
             ids = [c[0] for c in CATEGORIES]
             self._slide_to(ids.index("system") + 1, -1)
+            return
+        if self._sub == "test":
+            self._sub = None
+            self._current = "dev"
+            self.title.setText("开发者")
+            self.back_btn.setVisible(False)
+            self._set_active_category("dev")
+            ids = [c[0] for c in CATEGORIES]
+            self._slide_to(ids.index("dev") + 1, -1)
             return
         if self._sub == "ball":
             self._sub = None

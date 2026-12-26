@@ -6,9 +6,12 @@ import copy
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 from PySide6 import QtCore
+
+from .version import VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / "config.json"
@@ -49,7 +52,11 @@ DEFAULTS: dict = {
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
         "always_on_top": True,      # 全局置顶：普通窗口无法盖住灵动岛（设置窗可关）
-        "style": "snap",            # 灵动岛样式：snap=吸附边缘 / float=悬浮（先占位，行为暂不改）
+        "style": "snap",            # 灵动岛样式：snap=吸附边缘 / float=悬浮 / strip=极简细边
+        "center_locked": False,     # 是否锁定在屏幕边缘中点
+        "corner_radius": 30.0,      # 灵动岛四角圆角上限（设置窗可调）
+        "expand_width": 660.0,      # 展开宽度（px，可在 设置 → 外观 → 页面 调整）
+        "last_tab": "",             # 上次展开停留的页面；空 = 使用 default_tab
     },
     "dev": {
         "enabled": False,           # 开发者模式：打开后设置里出现「开发者」分类
@@ -95,6 +102,7 @@ DEFAULTS: dict = {
         "lyrics": True,              # 收起态显示歌词（网易云优先，LRCLIB 回退）
         "netease_log": True,         # 读取网易云本地日志获得播放状态与进度（网易云默认不接入系统媒体控件）
         "priority": ["cloudmusic", "bilibili", "chrome", "zen", "msedge", "firefox"],
+        "playlist_dir": "",           # 音乐页本地播放列表文件夹
     },
     "notify": {
         # wpndatabase 中的 NotificationHandler.PrimaryId 前缀 -> 显示名 / 类型
@@ -144,6 +152,7 @@ DEFAULTS: dict = {
         "base_url": "https://api.deepseek.com",
         "model": "deepseek-flash",
         "import_from": "",           # 可选：从另一个 JSON 配置的 translate.api_key 读取 Key
+        "live_app": "",              # 实时字幕翻译使用的应用路径（可选）
     },
     "apps": {
         # 托盘里的应用（窗口被隐藏）：发送应用自己的"显示窗口"热键让它恢复（微信默认 Ctrl+Alt+W）
@@ -174,8 +183,8 @@ DEFAULTS: dict = {
         "player_title": "",           # 播放器窗口标题关键字（截图用），如 "Kazumi"
         "source": "",
     },
-    "workbench": {"layout": {}},   # WORKBENCH_LAYOUT: 工作台容器位置；layout_ver>=2 时存 3×3+间隔1 的大单位坐标
-    "controls": {"layout": {}},    # CTL_LAYOUT: 控制页容器位置（大对齐单位坐标）{"vol/bri/card/wifi/bt/proxy/tun": [列, 行]}
+    "workbench": {"layout": {}, "layout_ver": 1},   # WORKBENCH_LAYOUT: 工作台容器位置；layout_ver>=2 时存 3×3+间隔1 的大单位坐标
+    "controls": {"layout": {}, "layout_ver": 1},    # CTL_LAYOUT: 控制页容器位置（大对齐单位坐标）{"vol/bri/card/wifi/bt/proxy/tun": [列, 行]}
     "station": {"drag_action": "copy",   # STATION_DROP_ACTION: 文件拖入中转站的动作 copy / move
                 "warn_count": 20,        # STATION_WARN: 条目达到该数量时提示清理（不自动删除）
                 "min_free_gb": 1.0},     # STATION_MIN_FREE: 写入前需保留的磁盘剩余空间（GB）
@@ -184,7 +193,55 @@ DEFAULTS: dict = {
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
+    # ONBOARDING: 首次启动引导状态（系统内部配置，由引导界面写入；重置设置 / 清除配置 / 升级版本后会重新触发）
+    "onboarding": {
+        "completed": False,
+        "skipped": False,
+        "version": "",
+        "completed_at": "",
+    },
+    # PRESET_IMPORT: 最近一次 JSON 预设导入的记录（系统内部配置；未知字段仅保留记录，不参与运行）
+    "preset_import": {
+        "last_import_at": "",
+        "source_version": "",
+        "unknown": {},
+    },
 }
+
+# SETTING_CLASSIFY: 配置项权属分类（文档与首次引导使用；见 docs/SETTINGS_DEFAULTS.md）
+# - user：普通用户可在界面或配置中修改的设置
+# - advanced：高级 / 开发者设置（默认值已可用，按需修改）
+# - internal：运行时由程序维护的系统内部状态，不建议手动修改
+ADVANCED_PREFIXES = ("dev.", "live.", "learn.", "mail.", "clash.", "apps.", "notify.toast_apps",
+                     "notify.flash_processes")
+INTERNAL_PATHS = {
+    "island.edge", "island.pos", "island.screen", "island.screen_name", "island.hidden_pages",
+    "island.page_order", "island.last_tab", "island.pinned", "island.ball_current", "island.edge_strip",
+    "settings.win_pos", "stocks.alerts", "weather.lat", "weather.lon", "notify.toast_apps",
+    "notify.flash_processes", "workbench.layout", "workbench.layout_ver", "controls.layout",
+    "controls.layout_ver", "onboarding", "preset_import",
+}
+
+
+def classify_setting(path: str) -> str:
+    """返回配置路径的权属分类：user / advanced / internal。"""
+    p = str(path)
+    if p in INTERNAL_PATHS or any(p.startswith(x + ".") for x in INTERNAL_PATHS):
+        return "internal"
+    if any(p == x.rstrip(".") or p.startswith(x) for x in ADVANCED_PREFIXES):
+        return "advanced"
+    return "user"
+
+
+def iter_leaf_settings(node: dict | None = None, prefix: str = ""):
+    """遍历配置默认值的叶子项，产出 (点号路径, 默认值)。"""
+    data = DEFAULTS if node is None else node
+    for key, value in (data or {}).items():
+        path = f"{prefix}{key}"
+        if isinstance(value, dict) and value:
+            yield from iter_leaf_settings(value, path + ".")
+        else:
+            yield path, value
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -252,6 +309,44 @@ class Config(QtCore.QObject):
             cur[parts[-1]] = value
         if save:
             self.save()
+
+    def needs_onboarding(self) -> bool:
+        """ONBOARDING: 未完成首次引导、配置被清除、重置设置或升级到新版本时都需要（重新）进入引导。"""
+        ob = self.get("onboarding")
+        if not isinstance(ob, dict) or not ob.get("completed", False):
+            return True
+        return str(ob.get("version") or "") != VERSION
+
+    def finish_onboarding(self, values: dict | None = None, skipped: bool = False):
+        """ONBOARDING: 写入引导选择与「已完成首次引导」状态。"""
+        if values:
+            for key, value in values.items():
+                self.set(key, value, save=False)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.set("onboarding.completed", True, save=False)
+        self.set("onboarding.skipped", bool(skipped), save=False)
+        self.set("onboarding.version", VERSION, save=False)
+        self.set("onboarding.completed_at", ts, save=False)
+        self.save()
+
+    def reset_defaults(self):
+        """SETTING_RESET: 恢复全部默认设置（含重新触发首次引导状态）；不删除 data/ 与用户数据目录。"""
+        with self._lock:
+            self.data = copy.deepcopy(DEFAULTS)
+        self.save()
+        self.changed.emit()
+
+    def replace_data(self, data: dict):
+        """PRESET_IMPORT: 原子替换整份配置；写入失败时恢复内存中的旧配置并抛出异常。"""
+        with self._lock:
+            old = copy.deepcopy(self.data)
+            self.data = copy.deepcopy(data)
+            try:
+                self.save()
+            except Exception:
+                self.data = old
+                raise
+        self.changed.emit()
 
 
 cfg = Config()
