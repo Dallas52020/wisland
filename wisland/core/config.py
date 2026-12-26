@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import threading
 import time
@@ -14,9 +15,63 @@ from PySide6 import QtCore
 from .version import VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG_PATH = ROOT / "config.json"
-DATA_DIR = ROOT / "data"
-DATA_DIR.mkdir(exist_ok=True)
+# T01_TEST_ISOLATION: 允许测试用环境变量指定隔离的配置/数据目录（未设置时保持原行为）
+CONFIG_PATH = Path(os.environ.get("WHISLAND_CONFIG_PATH") or (ROOT / "config.json"))
+DATA_DIR = Path(os.environ.get("WHISLAND_DATA_DIR") or (ROOT / "data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# CONFIG_SCHEMA_VERSION：正式版配置模式版本。低于当前值的旧配置加载时执行一次性迁移并写回。
+CONFIG_SCHEMA_VERSION = 2
+MAX_STR = 4096
+MAX_LIST = 500
+
+# RANGES / ENUMS：普通加载的宽松校验与预设导入的严格校验共用同一份规则（preset.py 从这里导入）
+RANGES = {
+    "island.hover_expand_ms": (0, 5000), "island.collapse_delay_ms": (0, 5000),
+    "island.blur_fps": (1, 60), "island.scale": (0.5, 3.0), "island.auto_cycle_s": (0, 3600),
+    "island.expand_width": (300, 3000), "island.corner_radius": (0, 120),
+    "island.pos": (0, 1),
+    "dev.grid_step": (4, 64),
+    "stocks.interval": (2, 3600), "stocks.pct_alert": (0, 100),
+    "weather.interval_min": (1, 1440), "weather.lat": (-90, 90), "weather.lon": (-180, 180),
+    "clash.proxy_port": (1, 65535),
+    "mail.interval_s": (10, 86400),
+    "station.warn_count": (1, 1000), "station.min_free_gb": (0, 100),
+    "clipboard.max": (1, 200),
+    "ui.card_squircle_n": (2.0, 6.0), "ui.card_radius_large": (0, 200), "ui.card_radius_small": (0, 200),
+    "ui.card_scrim_top": (0, 255), "ui.card_scrim_fade": (0.25, 1.0),
+    "ui.card_glow_top": (0, 255), "ui.card_glow_bottom": (0, 255),
+    "ui.card_glow_width": (0, 8), "ui.card_rim_glow_width": (0, 8),
+    "ui.card_rim_alpha": (0, 160), "ui.card_glass_boost": (-0.2, 0.5),
+    "ui.island_edge_width": (0, 8),
+    "live.audio.block_ms": (10, 1000),
+    "live.vad.threshold": (0, 1), "live.vad.min_silence_ms": (50, 5000),
+    "live.vad.min_speech_ms": (50, 5000), "live.vad.max_segment_s": (1, 60),
+    "live.asr.draft_interval_ms": (100, 5000), "live.asr.draft_threads": (1, 64),
+    "live.asr.final_threads": (1, 64), "live.asr.max_segment_s": (1, 60),
+    "live.translate.live_min_interval_ms": (100, 10000),
+    "live.translate.live_min_new_chars": (1, 200), "live.translate.context_lines": (0, 20),
+}
+
+ENUMS = {
+    "island.theme": {"auto", "light", "dark", "rouge", "sky", "fluid", "black"},
+    "island.style": {"snap", "float", "strip"},
+    "island.expand_mode": {"hover", "always", "never"},
+    "island.compact_view": {"clock", "pet", "music"},
+    "island.clock_ball_style": {"digits", "digits_sec", "ring", "bar", "mix",
+                                "pointer", "pointer_sec", "pointer_tick"},
+    "island.weather_ball_item": {"temp", "wind"},
+    "weather.units": {"metric", "imperial"},
+    "station.drag_action": {"copy", "move"},
+    "recorder.audio_source": {"mic", "loopback"},
+    "live.audio.source": {"loopback", "mic"},
+}
+
+FUNC_ORDER = ["clock", "weather", "date", "music"]  # 与 ui/compact.FUNC_ORDER 顺序一致（挂载恢复/排序基准）
+BALL_ALLOWED = {"clock", "weather", "date", "music"}
+WEATHER_ITEMS_ALLOWED = {"aqi", "humidity", "rain", "temp", "uv", "wind"}
+HOTKEY_PREFIX = "apps.restore_hotkey."
+HOTKEY_SECTION = "restore_hotkey"
 
 DEFAULTS: dict = {
     "island": {
@@ -206,6 +261,11 @@ DEFAULTS: dict = {
         "source_version": "",
         "unknown": {},
     },
+    # CONFIG_META: 配置模式版本与用户主动操作记录（系统内部配置，不导出预设）
+    "config_meta": {
+        "schema_version": CONFIG_SCHEMA_VERSION,
+        "dev_enabled_by_user": False,   # 用户是否主动开启过开发者模式（用于旧配置迁移与预设导入保护）
+    },
 }
 
 # SETTING_CLASSIFY: 配置项权属分类（文档与首次引导使用；见 docs/SETTINGS_DEFAULTS.md）
@@ -219,7 +279,7 @@ INTERNAL_PATHS = {
     "island.page_order", "island.last_tab", "island.pinned", "island.ball_current", "island.edge_strip",
     "settings.win_pos", "stocks.alerts", "weather.lat", "weather.lon", "notify.toast_apps",
     "notify.flash_processes", "workbench.layout", "workbench.layout_ver", "controls.layout",
-    "controls.layout_ver", "onboarding", "preset_import",
+    "controls.layout_ver", "onboarding", "preset_import", "config_meta",
 }
 
 
@@ -256,6 +316,10 @@ def _merge(base: dict, over: dict) -> dict:
 
 # DEFAULT_PRESET: 新用户默认设置预设（来源 docs/presets/whisland-preset-v1.9.0-20261226.json）
 # 只列出与基础默认值不同的配置项；新建 config.json 与「恢复默认设置」均使用最终 DEFAULTS。
+# T01_FORMAL_DEFAULTS: 正式版不继承旧预设中的 dev.enabled=true（开发者模式）与 station.drag_action=move
+# （中转站拖入动作），二者回落到基础默认 false / copy；其余 31 项新用户预设保持不变。
+# T01_HOTKEY_STRUCT: 不再写入嵌套形式的 apps.restore_hotkey（旧写法会在 DEFAULTS 中产生重复键），
+# 基础 DEFAULTS 的扁平 {"weixin.exe": ..., "wechat.exe": ...} 为唯一规范结构。
 DEFAULT_PRESET_OVERRIDES: dict = {'island': {'theme': 'black',
             'ball_mounted': [],
             'ball_available': [],
@@ -267,7 +331,7 @@ DEFAULT_PRESET_OVERRIDES: dict = {'island': {'theme': 'black',
             'center_locked': True,
             'corner_radius': 50.09,
             'expand_width': 1060},
- 'dev': {'enabled': True, 'pet_border': False},
+ 'dev': {'pet_border': False},
  'settings': {'remember_pos': True},
  'home': {'show_media': False, 'show_actions': False, 'show_launcher': False, 'show_ask': False},
  'ui': {'card_glass_enabled': 0.0,
@@ -284,9 +348,7 @@ DEFAULT_PRESET_OVERRIDES: dict = {'island': {'theme': 'black',
         'card_glass_boost': -0.08,
         'island_edge_width': 1.05},
  'weather': {'cities': [{'name': '北京', 'lat': 39.9075, 'lon': 116.3972, 'country': 'CN'},
-                        {'name': '燕郊', 'lat': 39.9308, 'lon': 116.7922, 'country': 'CN'}]},
- 'apps': {'restore_hotkey': {'weixin': {'exe': 'Ctrl+Alt+W'}, 'wechat': {'exe': 'Ctrl+Alt+W'}}},
- 'station': {'drag_action': 'move'}}
+                        {'name': '燕郊', 'lat': 39.9308, 'lon': 116.7922, 'country': 'CN'}]}}
 
 DEFAULTS = _merge(DEFAULTS, DEFAULT_PRESET_OVERRIDES)
 
@@ -295,38 +357,501 @@ def expand(path: str) -> str:
     return os.path.expandvars(os.path.expanduser(str(path or "")))
 
 
+# ====================================================================
+# T01 配置校验与迁移
+# ====================================================================
+
+def _is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+
+
+def _clean_exe_name(name: str) -> str:
+    """规范化 apps.restore_hotkey 的可执行文件名键：保留点号（如 my.app.exe），仅做小写与安全过滤。"""
+    name = str(name or "").strip().lower()
+    if not name or name in (".", "..") or len(name) > 120:
+        return ""
+    if any(ch in name for ch in ("/", "\\", "\x00")) or any(ord(ch) < 32 for ch in name):
+        return ""
+    return name
+
+
+def _collect_nested_hotkeys(node, prefix: str, out: dict, warnings: list) -> None:
+    """把旧嵌套结构 {"weixin": {"exe": "Ctrl+Alt+W"}} 还原为扁平可执行文件名键。
+
+    旧预设/预设导入曾把含点号的键（如 weixin.exe、my.app.exe）按点号拆成多层嵌套，
+    这里递归拼接外层键并补回 .exe，整体作为一个可执行文件名，不做进一步拆分。
+    """
+    if not isinstance(node, dict):
+        return
+    for raw_name, value in node.items():
+        name = str(raw_name or "").strip()
+        if not name:
+            warnings.append("apps.restore_hotkey：忽略空的键名")
+            continue
+        full = f"{prefix}.{name}" if prefix else name
+        if isinstance(value, dict):
+            exe_val = value.get("exe")
+            if isinstance(exe_val, str):
+                exe = full if full.lower().endswith(".exe") else full + ".exe"
+                key = _clean_exe_name(exe)
+                hv = exe_val.strip()
+                if key and hv:
+                    out[key] = hv
+                else:
+                    warnings.append(f"apps.restore_hotkey.{full}：嵌套热键项无效，已忽略")
+            else:
+                _collect_nested_hotkeys(value, full, out, warnings)
+        else:
+            warnings.append(f"apps.restore_hotkey.{full}：嵌套热键项结构无效，已忽略")
+
+
+def normalize_restore_hotkeys(raw, defaults: dict | None = None) -> tuple[dict, list[str], bool]:
+    """把 apps.restore_hotkey 统一为扁平 {可执行文件名: 热键}。
+
+    - 扁平结构：可执行文件名（可含点号）整体作为键，不做拆分；
+    - 仅嵌套结构：还原为扁平键（如 weixin -> weixin.exe）；
+    - 两种结构同时存在且取值相同：保留该值；取值冲突：**扁平结构优先**（重构前运行态只读取扁平键）；
+    - 默认热键只补齐用户未提供的可执行名；未知扩展项/自定义热键保留。
+    返回 (规范扁平字典, 警告列表, 是否有变化)。raw 为 None 表示配置未提供该段。
+    """
+    defaults = DEFAULTS["apps"]["restore_hotkey"] if defaults is None else defaults
+    default_map: dict = {}
+    for k, v in (defaults or {}).items():
+        key = _clean_exe_name(k)
+        if key and isinstance(v, str) and v.strip():
+            default_map[key] = v.strip()
+    warnings: list[str] = []
+    if raw is None:
+        return copy.deepcopy(default_map), warnings, False
+    if not isinstance(raw, dict):
+        warnings.append("apps.restore_hotkey 类型无效，已恢复默认热键")
+        return copy.deepcopy(default_map), warnings, True
+    flat: dict = {}
+    nested: dict = {}
+    for raw_name, value in raw.items():
+        name = str(raw_name or "").strip()
+        if not name:
+            warnings.append("apps.restore_hotkey：忽略空的键名")
+            continue
+        if isinstance(value, str):
+            key = _clean_exe_name(name)
+            hv = value.strip()
+            if not key:
+                warnings.append(f"apps.restore_hotkey：可执行文件名无效（{name[:40]}），已忽略")
+            elif not hv:
+                warnings.append(f"apps.restore_hotkey.{name}：热键为空，已忽略")
+            else:
+                flat[key] = hv
+        elif isinstance(value, dict):
+            sub: dict = {}
+            _collect_nested_hotkeys({name: value}, "", sub, warnings)
+            nested.update(sub)
+        else:
+            warnings.append(f"apps.restore_hotkey.{name}：热键值应为字符串或 exe 对象，已忽略")
+    canonical = copy.deepcopy(default_map)
+    conflicts = []
+    for key, hv in nested.items():
+        if key in flat:
+            if flat[key] != hv:
+                conflicts.append((key, flat[key], hv))
+            continue
+        canonical[key] = hv
+    for key, hv in flat.items():
+        canonical[key] = hv
+    for key, fval, nval in conflicts:
+        warnings.append(f"apps.restore_hotkey.{key}：扁平与嵌套结构取值冲突"
+                        f"（扁平 {fval} / 嵌套 {nval}），保留扁平值 {fval}")
+    changed = raw != canonical
+    return canonical, warnings, changed
+
+
+def _coerce_list(path: str, value, default):
+    """宽松校验列表类配置；返回 (规范化值, 修复说明或空串)。有效空数组保持为空。"""
+    if not isinstance(value, list):
+        return copy.deepcopy(default), "应为数组，已回退默认值"
+    if len(value) > MAX_LIST:
+        return copy.deepcopy(default), "数组元素过多，已回退默认值"
+    if path in ("island.ball_mounted", "island.ball_available"):
+        out: list = []
+        for x in value:
+            if isinstance(x, str) and x in BALL_ALLOWED and x not in out:
+                out.append(x)
+        if path == "island.ball_mounted":
+            out = out[:5]
+        return (out, "已过滤重复/未知/超出上限的挂载功能") if out != value else (out, "")
+    if path == "island.weather_items":
+        out = []
+        for x in value:
+            if isinstance(x, str) and x in WEATHER_ITEMS_ALLOWED and x not in out:
+                out.append(x)
+        return (out, "已过滤重复/未知的天气显示项") if out != value else (out, "")
+    if path == "island.hidden_pages":
+        out = []
+        for x in value:
+            if isinstance(x, str) and x and x != "home" and x not in out:
+                out.append(x)
+        return (out, "已移除 home 与无效页面") if out != value else (out, "")
+    if path == "island.page_order":
+        out = []
+        for x in value:
+            if isinstance(x, str) and x and x not in out:
+                out.append(x)
+        return (out, "已过滤无效页面排序项") if out != value else (out, "")
+    if path == "stocks.watchlist":
+        if not all(isinstance(x, str) and x for x in value):
+            return copy.deepcopy(default), "自选代码应为非空字符串数组，已回退默认值"
+        return value, ""
+    if path == "media.priority":
+        if not all(isinstance(x, str) and 0 < len(x) <= 64 for x in value):
+            return copy.deepcopy(default), "应为进程名字符串数组，已回退默认值"
+        return value, ""
+    if path in ("weather.cities", "launcher", "mail.imap"):
+        if not all(isinstance(x, dict) for x in value):
+            return copy.deepcopy(default), "数组元素应为对象，已回退默认值"
+        return value, ""
+    if default and all(isinstance(x, str) for x in default):
+        if not all(isinstance(x, str) for x in value):
+            return copy.deepcopy(default), "应为字符串数组，已回退默认值"
+    if default and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in default):
+        if not all(_is_number(x) for x in value):
+            return copy.deepcopy(default), "应为数字数组，已回退默认值"
+    return value, ""
+
+
+def _validate_schema(data: dict, schema: dict, prefix: str = "") -> tuple[dict, list[str]]:
+    """按 DEFAULTS 结构逐键宽松校验；无效已知值回退默认，未知扩展字段原样保留。"""
+    repairs: list[str] = []
+    for key, default in schema.items():
+        path = f"{prefix}{key}"
+        if key == "config_meta" and not prefix:
+            continue
+        if prefix == "apps." and key == "restore_hotkey":
+            if not isinstance(data.get(key), dict):
+                data[key] = copy.deepcopy(default)
+                repairs.append(f"{path}: 应为扁平热键对象，已回退默认值")
+            continue
+        cur = data.get(key)
+        if isinstance(default, dict) and default:
+            if not isinstance(cur, dict):
+                data[key] = copy.deepcopy(default)
+                repairs.append(f"{path}: 应为对象，已回退默认值")
+            else:
+                data[key], sub = _validate_schema(cur, default, path + ".")
+                repairs.extend(sub)
+            continue
+        if isinstance(default, dict):  # 空字典叶子（如 stocks.alerts / layout）
+            if not isinstance(cur, dict):
+                data[key] = copy.deepcopy(default)
+                repairs.append(f"{path}: 应为对象，已回退默认值")
+            continue
+        if isinstance(default, bool):
+            if not isinstance(cur, bool):
+                data[key] = default
+                repairs.append(f"{path}: 应为布尔值，已回退默认值")
+            continue
+        if isinstance(default, (int, float)) and not isinstance(default, bool):
+            if not _is_number(cur):
+                data[key] = default
+                repairs.append(f"{path}: 应为数字，已回退默认值")
+                continue
+            rng = RANGES.get(path)
+            if rng is not None and not (rng[0] <= float(cur) <= rng[1]):
+                data[key] = default
+                repairs.append(f"{path}: 取值超出允许范围 [{rng[0]}, {rng[1]}]，已回退默认值")
+                continue
+            if isinstance(default, int):
+                if isinstance(cur, float) and not cur.is_integer():
+                    data[key] = default
+                    repairs.append(f"{path}: 应为整数，已回退默认值")
+                    continue
+                data[key] = int(cur)
+            else:
+                data[key] = float(cur)
+            continue
+        if isinstance(default, str):
+            if not isinstance(cur, str):
+                data[key] = default
+                repairs.append(f"{path}: 应为字符串，已回退默认值")
+                continue
+            if len(cur) > MAX_STR or any(ord(ch) < 32 and ch not in "\n\t" for ch in cur):
+                data[key] = default
+                repairs.append(f"{path}: 字符串无效，已回退默认值")
+                continue
+            allowed = ENUMS.get(path)
+            if allowed is not None and cur not in allowed:
+                data[key] = default
+                repairs.append(f"{path}: 取值 {cur!r} 不在允许列表，已回退默认值")
+                continue
+            if path.startswith("hotkeys.") and not cur.strip():
+                data[key] = default
+                repairs.append(f"{path}: 快捷键不能为空，已回退默认值")
+                continue
+            continue
+        if isinstance(default, list):
+            data[key], note = _coerce_list(path, cur, default)
+            if note:
+                repairs.append(f"{path}: {note}")
+            continue
+        if default is None:
+            if path in ("weather.lat", "weather.lon"):
+                if cur is None:
+                    continue
+                lo, hi = (-90, 90) if path.endswith("lat") else (-180, 180)
+                if not _is_number(cur) or not (lo <= float(cur) <= hi):
+                    data[key] = None
+                    repairs.append(f"{path}: 应为合法经纬度或 null，已回退 null")
+                else:
+                    data[key] = float(cur)
+                continue
+            if path == "settings.win_pos":
+                if cur is None:
+                    continue
+                ok = isinstance(cur, (list, tuple)) and len(cur) == 2 and all(_is_number(x) for x in cur)
+                if not ok:
+                    data[key] = None
+                    repairs.append(f"{path}: 应为 [x, y] 或 null，已回退 null")
+                else:
+                    data[key] = [int(cur[0]), int(cur[1])]
+                continue
+            # 其他 None 默认值：保留当前 JSON 值
+    return data, repairs
+
+
+def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None = None) -> tuple[dict, dict]:
+    """宽松校验 + 迁移，返回 (候选配置, 报告)。
+
+    source:
+    - "load"：普通启动 / 重载读取 config.json（宽松校验，永不因个别非法值拒绝整份配置）
+    - "fresh"：配置文件不存在，首次初始化
+    - "preset"：预设导入后的候选配置（严格校验已在 preset.validate_preset 完成，这里做迁移/规范化）
+    """
+    report = {"source": source, "old_schema": 0, "new_schema": CONFIG_SCHEMA_VERSION,
+              "migrations": [], "repairs": [], "warnings": [], "need_persist": False,
+              "hotkeys_changed": False, "error": "", "backup": ""}
+    if not isinstance(user_data, dict):
+        report["warnings"].append("配置根节点不是 JSON 对象，已使用默认配置")
+        user_data = {}
+    raw_meta = user_data.get("config_meta") if isinstance(user_data.get("config_meta"), dict) else {}
+    try:
+        old_schema = int(raw_meta.get("schema_version", 0) or 0)
+    except (TypeError, ValueError):
+        old_schema = 0
+    if old_schema < 0:
+        old_schema = 0
+    report["old_schema"] = old_schema
+
+    # 1) 热键：从用户原始数据（合并默认值之前）规范化，区分“用户未提供”与“默认值”
+    raw_apps = user_data.get("apps") if isinstance(user_data.get("apps"), dict) else {}
+    raw_hk = raw_apps.get("restore_hotkey") if "restore_hotkey" in raw_apps else None
+    canonical_hk, hk_warnings, hk_changed = normalize_restore_hotkeys(
+        raw_hk, DEFAULTS["apps"]["restore_hotkey"])
+    report["warnings"].extend(hk_warnings)
+    report["hotkeys_changed"] = bool(hk_changed)
+    if hk_changed and raw_hk is not None:
+        report["migrations"].append("hotkeys_flat_v1")
+
+    merged = _merge(DEFAULTS, user_data)
+
+    # 1.5) 灵动球挂载兼容（T01_BALL_COMPAT）：区分“缺失列表”与“显式空数组”
+    # - 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（保留旧信息）；
+    # - ball_mounted 显式为 []：保持为空（不因 available 有值而自动补齐）；
+    # - 缺失 ball_available 但 ball_mounted 有效：回填允许集合，避免运行态过滤导致原有挂载丢失。
+    raw_island = user_data.get("island") if isinstance(user_data.get("island"), dict) else None
+    if raw_island is not None and isinstance(merged.get("island"), dict):
+        has_mounted = ("ball_mounted" in raw_island and raw_island.get("ball_mounted") is not None)
+        has_available = ("ball_available" in raw_island and raw_island.get("ball_available") is not None)
+        if not has_mounted and has_available:
+            raw_avail = raw_island.get("ball_available")
+            avail_valid = [f for f in FUNC_ORDER if f in raw_avail] if isinstance(raw_avail, list) else []
+            merged["island"]["ball_mounted"] = avail_valid[:5]
+            report["migrations"].append("ball_mounted_recovered_v1")
+        elif has_mounted and not has_available:
+            raw_mounted = raw_island.get("ball_mounted")
+            mounted_valid = [f for f in FUNC_ORDER if f in raw_mounted][:5] if isinstance(raw_mounted, list) else []
+            merged["island"]["ball_available"] = mounted_valid
+            report["migrations"].append("ball_available_recovered_v1")
+
+    if not isinstance(merged.get("apps"), dict):
+        merged["apps"] = copy.deepcopy(DEFAULTS["apps"])
+        report["migrations"].append("apps_section_repair_v1")
+    merged["apps"]["restore_hotkey"] = copy.deepcopy(canonical_hk)
+
+    # 2) config_meta（内部；预设导入时保留本机 meta）
+    meta = copy.deepcopy(DEFAULTS["config_meta"])
+    meta_base = raw_meta
+    if source == "preset" and isinstance(prev_meta, dict):
+        meta_base = prev_meta
+    if isinstance(meta_base, dict):
+        for k, v in meta_base.items():
+            meta[k] = copy.deepcopy(v)
+    meta["dev_enabled_by_user"] = meta.get("dev_enabled_by_user") is True
+    merged["config_meta"] = meta
+
+    # 3) 旧「极简细边」开关 → 第三种灵动岛样式（保留旧迁移）
+    island = merged.get("island")
+    if isinstance(island, dict) and island.get("edge_strip"):
+        island["style"] = "strip"
+        island["edge_strip"] = False
+        report["migrations"].append("style_strip_v1")
+
+    # 4) 开发者模式一次性迁移 / 预设导入保护
+    dev_sec = merged.get("dev") if isinstance(merged.get("dev"), dict) else None
+    if dev_sec is not None:
+        if source == "preset":
+            if dev_sec.get("enabled") is True and not meta["dev_enabled_by_user"]:
+                dev_sec["enabled"] = False
+                report["migrations"].append("preset_dev_default_off_v1")
+                report["warnings"].append(
+                    "预设中的 dev.enabled=true 按正式版默认关闭；需要时可在 系统 → 高级 → 开发者模式 重新开启")
+        elif source in ("load", "fresh") and old_schema < CONFIG_SCHEMA_VERSION:
+            if dev_sec.get("enabled") is True and not meta["dev_enabled_by_user"]:
+                dev_sec["enabled"] = False
+                report["migrations"].append("dev_default_off_v1")
+
+    # 5) 逐键宽松校验（类型/范围/枚举/列表；未知扩展字段保留）
+    merged, repairs = _validate_schema(merged, DEFAULTS)
+    report["repairs"].extend(repairs)
+
+    # 6) 最终 meta
+    merged["config_meta"]["schema_version"] = CONFIG_SCHEMA_VERSION
+    merged["config_meta"]["dev_enabled_by_user"] = bool(meta["dev_enabled_by_user"])
+    report["need_persist"] = bool(
+        old_schema < CONFIG_SCHEMA_VERSION or report["migrations"] or report["repairs"])
+    return merged, report
+
+
 class Config(QtCore.QObject):
     changed = QtCore.Signal()
 
     def __init__(self):
         super().__init__()
         self._lock = threading.RLock()
+        self.load_error = ""
+        self.last_backup = ""
+        self.last_migration: dict = {}
         self.data: dict = copy.deepcopy(DEFAULTS)
         self.load()
 
-    def load(self):
-        user = {}
-        if CONFIG_PATH.exists():
+    # ---------- 备份 / 原子写入 ----------
+    def _backup_dir(self) -> Path:
+        return Path(DATA_DIR) / "config_backups"
+
+    def _write_backup(self, prefix: str, raw: bytes) -> Path:
+        d = self._backup_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        p = d / f"{prefix}_{stamp}.json"
+        idx = 1
+        while p.exists():
+            p = d / f"{prefix}_{stamp}_{idx}.json"
+            idx += 1
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        try:
+            tmp.write_bytes(raw)
+            os.replace(tmp, p)
+        except Exception:
             try:
-                user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return p
+
+    def _backup_corrupt(self, raw: bytes) -> str:
+        """损坏配置另存备份（相同内容不重复写），不直接丢弃。"""
+        if not raw:
+            return ""
+        try:
+            d = self._backup_dir()
+            if d.is_dir():
+                for p in sorted(d.glob("config_corrupt_*.json"), reverse=True)[:5]:
+                    try:
+                        if p.read_bytes() == raw:
+                            return str(p)
+                    except OSError:
+                        pass
+            return str(self._write_backup("config_corrupt", raw))
+        except Exception:  # noqa: BLE001
+            return ""
+
+    @staticmethod
+    def _serialize(data: dict) -> str:
+        return json.dumps(data, ensure_ascii=False, indent=2)
+
+    def _write_json_atomic(self, data: dict) -> None:
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        try:
+            tmp.write_text(self._serialize(data), encoding="utf-8")
+            os.replace(tmp, CONFIG_PATH)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    # ---------- 加载 / 保存 ----------
+    def load(self) -> bool:
+        """读取并校验/迁移配置。返回是否成功；失败时保留上次有效内存配置与原文件，原因见 load_error。"""
+        self.load_error = ""
+        self.last_backup = ""
+        path = Path(CONFIG_PATH)
+        if not path.exists():
+            candidate, report = validate_and_migrate({}, source="fresh")
+            self.last_migration = report
+            self.data = candidate
+            try:
+                self.save()
             except Exception as e:  # noqa: BLE001
-                print("config.json 解析失败，使用默认值：", e)
-        with self._lock:
-            self.data = _merge(DEFAULTS, user)
-            island = self.data.setdefault("island", {})
-            if island.get("edge_strip"):
-                # STYLE_STRIP_MIGRATE: 旧「极简细边」开关迁移为第三种灵动岛样式
-                island["style"] = "strip"
-                island["edge_strip"] = False
-        if not CONFIG_PATH.exists():
-            self.save()
+                msg = f"创建默认配置失败：{e}"
+                self.load_error = msg
+                report["error"] = msg
+                return False
+            return True
+        raw = b""
+        try:
+            raw = path.read_bytes()
+            user = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(user, dict):
+                raise ValueError("配置根节点不是 JSON 对象")
+        except Exception as e:  # noqa: BLE001
+            bpath = self._backup_corrupt(raw)
+            msg = f"配置读取失败：{e}"
+            if bpath:
+                msg += f"（原文件已备份到 {bpath}）"
+            self.load_error = msg
+            self.last_migration = {"source": "load", "error": msg, "backup": bpath}
+            # 不覆盖内存中的上次有效配置；损坏原文件保留在原位（备份另存）
+            return False
+        candidate, report = validate_and_migrate(user, source="load")
+        self.last_migration = report
+        if report.get("need_persist"):
+            try:
+                backup_path = self._write_backup("config_before_migration", raw)
+                report["backup"] = str(backup_path)
+                self.last_backup = str(backup_path)
+                self._write_json_atomic(candidate)
+            except Exception as e:  # noqa: BLE001
+                msg = f"配置迁移写入失败：{e}；已保留原配置"
+                self.load_error = msg
+                report["error"] = msg
+                return False
+        self.data = candidate
+        return True
 
     def save(self):
         with self._lock:
-            text = json.dumps(self.data, ensure_ascii=False, indent=2)
+            text = self._serialize(self.data)
         tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, CONFIG_PATH)
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, CONFIG_PATH)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def get(self, key: str, default=None):
         with self._lock:
@@ -335,17 +860,51 @@ class Config(QtCore.QObject):
                 if not isinstance(cur, dict) or part not in cur:
                     return default
                 cur = cur[part]
-            return cur
+        return cur
 
     def set(self, key: str, value, save: bool = True):
         with self._lock:
             parts = key.split(".")
+            section = parts[0]
+            had_section = section in self.data
+            old_section = copy.deepcopy(self.data.get(section)) if had_section else None
             cur = self.data
             for part in parts[:-1]:
-                cur = cur.setdefault(part, {})
+                if not isinstance(cur.get(part), dict):
+                    cur[part] = {}
+                cur = cur[part]
             cur[parts[-1]] = value
-        if save:
-            self.save()
+            if save:
+                try:
+                    self.save()
+                except Exception:
+                    if had_section:
+                        self.data[section] = old_section
+                    else:
+                        self.data.pop(section, None)
+                    raise
+
+    def set_dev_enabled(self, on: bool):
+        """T01_DEV_RECORD: 记录用户主动开启/关闭开发者模式，供旧配置迁移与预设导入判断。"""
+        on = bool(on)
+        with self._lock:
+            old = copy.deepcopy(self.data)
+            dev = self.data.setdefault("dev", {})
+            if not isinstance(dev, dict):
+                dev = {}
+                self.data["dev"] = dev
+            meta = self.data.setdefault("config_meta", {})
+            if not isinstance(meta, dict):
+                meta = {}
+                self.data["config_meta"] = meta
+            dev["enabled"] = on
+            meta["dev_enabled_by_user"] = on
+            meta["schema_version"] = CONFIG_SCHEMA_VERSION
+            try:
+                self.save()
+            except Exception:
+                self.data = old
+                raise
 
     def needs_onboarding(self) -> bool:
         """ONBOARDING: 未完成首次引导、配置被清除、重置设置或升级到新版本时都需要（重新）进入引导。"""
@@ -367,17 +926,38 @@ class Config(QtCore.QObject):
         self.save()
 
     def reset_defaults(self):
-        """SETTING_RESET: 恢复全部默认设置（含重新触发首次引导状态）；不删除 data/ 与用户数据目录。"""
-        with self._lock:
-            self.data = copy.deepcopy(DEFAULTS)
-        self.save()
-        self.changed.emit()
-
-    def replace_data(self, data: dict):
-        """PRESET_IMPORT: 原子替换整份配置；写入失败时恢复内存中的旧配置并抛出异常。"""
+        """SETTING_RESET: 写前备份 → 恢复全部默认设置 → 失败恢复原配置；不删除 data/ 与用户数据目录。"""
         with self._lock:
             old = copy.deepcopy(self.data)
-            self.data = copy.deepcopy(data)
+        if CONFIG_PATH.exists():
+            try:
+                self.last_backup = str(self._write_backup("config_before_reset", CONFIG_PATH.read_bytes()))
+            except Exception as e:  # noqa: BLE001
+                raise OSError(f"备份当前配置失败：{e}") from e
+        with self._lock:
+            self.data = copy.deepcopy(DEFAULTS)
+            try:
+                self.save()
+            except Exception:
+                self.data = old
+                raise
+        self.changed.emit()
+
+    def replace_data(self, data: dict, backup: bool = True, source: str = "preset"):
+        """PRESET_IMPORT: 校验/迁移候选配置 →（可选）写前备份 → 原子替换；写入失败恢复内存旧配置并抛出异常。"""
+        with self._lock:
+            prev = copy.deepcopy(self.data)
+        prev_meta = prev.get("config_meta") if isinstance(prev, dict) and isinstance(prev.get("config_meta"), dict) else None
+        candidate, report = validate_and_migrate(copy.deepcopy(data), source=source, prev_meta=prev_meta)
+        self.last_migration = report
+        if backup and CONFIG_PATH.exists():
+            try:
+                self.last_backup = str(self._write_backup("config_before_import", CONFIG_PATH.read_bytes()))
+            except Exception as e:  # noqa: BLE001
+                raise OSError(f"备份当前配置失败：{e}") from e
+        with self._lock:
+            old = copy.deepcopy(self.data)
+            self.data = candidate
             try:
                 self.save()
             except Exception:

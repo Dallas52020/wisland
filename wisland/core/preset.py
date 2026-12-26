@@ -33,7 +33,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import (DATA_DIR, DEFAULTS, classify_setting, iter_leaf_settings)
+from .config import (BALL_ALLOWED, DATA_DIR, DEFAULTS, ENUMS, HOTKEY_PREFIX, RANGES, WEATHER_ITEMS_ALLOWED,
+                      classify_setting, iter_leaf_settings)
 from .version import VERSION
 
 FORMAT = "whisland-settings-preset"
@@ -59,6 +60,7 @@ DEVICE_PATH_KEYS = {
 DEVICE_ONLY_KEYS = DEVICE_PATH_KEYS | {"launcher"}
 
 DESCRIPTIONS = {
+    "apps.restore_hotkey": "托盘「唤醒应用窗口」热键（可执行文件名 -> 快捷键）",
     "island.theme": "界面主题",
     "island.style": "灵动岛样式：吸附 / 悬浮 / 极简细边",
     "island.expand_mode": "展开方式：悬停 / 常驻 / 长关",
@@ -109,49 +111,6 @@ DESCRIPTIONS = {
     "learn.auto_sync": "自动同步到 Anki",
 }
 
-RANGES = {
-    "island.hover_expand_ms": (0, 5000), "island.collapse_delay_ms": (0, 5000),
-    "island.blur_fps": (1, 60), "island.scale": (0.5, 3.0), "island.auto_cycle_s": (0, 3600),
-    "island.expand_width": (300, 3000), "island.corner_radius": (0, 120),
-    "island.pos": (0, 1),
-    "dev.grid_step": (4, 64),
-    "stocks.interval": (2, 3600), "stocks.pct_alert": (0, 100),
-    "weather.interval_min": (1, 1440), "weather.lat": (-90, 90), "weather.lon": (-180, 180),
-    "clash.proxy_port": (1, 65535),
-    "mail.interval_s": (10, 86400),
-    "station.warn_count": (1, 1000), "station.min_free_gb": (0, 100),
-    "clipboard.max": (1, 200),
-    "ui.card_squircle_n": (2.0, 6.0), "ui.card_radius_large": (0, 200), "ui.card_radius_small": (0, 200),
-    "ui.card_scrim_top": (0, 255), "ui.card_scrim_fade": (0.25, 1.0),
-    "ui.card_glow_top": (0, 255), "ui.card_glow_bottom": (0, 255),
-    "ui.card_glow_width": (0, 8), "ui.card_rim_glow_width": (0, 8),
-    "ui.card_rim_alpha": (0, 160), "ui.card_glass_boost": (-0.2, 0.5),
-    "ui.island_edge_width": (0, 8),
-    "live.audio.block_ms": (10, 1000),
-    "live.vad.threshold": (0, 1), "live.vad.min_silence_ms": (50, 5000),
-    "live.vad.min_speech_ms": (50, 5000), "live.vad.max_segment_s": (1, 60),
-    "live.asr.draft_interval_ms": (100, 5000), "live.asr.draft_threads": (1, 64),
-    "live.asr.final_threads": (1, 64), "live.asr.max_segment_s": (1, 60),
-    "live.translate.live_min_interval_ms": (100, 10000),
-    "live.translate.live_min_new_chars": (1, 200), "live.translate.context_lines": (0, 20),
-}
-
-ENUMS = {
-    "island.theme": {"auto", "light", "dark", "rouge", "sky", "fluid", "black"},
-    "island.style": {"snap", "float", "strip"},
-    "island.expand_mode": {"hover", "always", "never"},
-    "island.compact_view": {"clock", "pet", "music"},
-    "island.clock_ball_style": {"digits", "digits_sec", "ring", "bar", "mix",
-                                "pointer", "pointer_sec", "pointer_tick"},
-    "island.weather_ball_item": {"temp", "wind"},
-    "weather.units": {"metric", "imperial"},
-    "station.drag_action": {"copy", "move"},
-    "recorder.audio_source": {"mic", "loopback"},
-    "live.audio.source": {"loopback", "mic"},
-}
-
-BALL_ALLOWED = {"clock", "weather", "date", "music"}
-WEATHER_ITEMS_ALLOWED = {"aqi", "humidity", "rain", "temp", "uv", "wind"}
 STOCK_CODE_RE = re.compile(r"^(sh\d{6}|sz\d{6}|bj\d{6}|hk\d{5}|us[A-Za-z0-9.\-]{1,10})$", re.I)
 PATH_LIKE_KEYS = {
     "live.models_dir", "media.playlist_dir", "clash.config_dir", "clash.app",
@@ -184,7 +143,19 @@ def _is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
 
 
+def _hotkey_exe(path: str) -> str:
+    """apps.restore_hotkey.<可执行文件名> 的路径解析：点号属于可执行文件名，不做拆分。"""
+    return path[len(HOTKEY_PREFIX):] if path.startswith(HOTKEY_PREFIX) else ""
+
+
 def _get_path(data: dict, path: str, default=CFG_ABSENT):
+    if path.startswith(HOTKEY_PREFIX):
+        apps = data.get("apps") if isinstance(data, dict) else None
+        hk = apps.get("restore_hotkey") if isinstance(apps, dict) else None
+        if not isinstance(hk, dict):
+            return default
+        exe = _hotkey_exe(path).strip().lower()
+        return hk.get(exe, default)
     cur = data
     for part in path.split("."):
         if not isinstance(cur, dict) or part not in cur:
@@ -194,6 +165,19 @@ def _get_path(data: dict, path: str, default=CFG_ABSENT):
 
 
 def _set_path(data: dict, path: str, value) -> None:
+    if path.startswith(HOTKEY_PREFIX):
+        # T01_HOTKEY_PATH: 可执行文件名可含点号（如 my.app.exe），整体作为 apps.restore_hotkey 的扁平键写入
+        exe = _hotkey_exe(path).strip().lower()
+        apps = data.get("apps")
+        if not isinstance(apps, dict):
+            apps = {}
+            data["apps"] = apps
+        hk = apps.get("restore_hotkey")
+        if not isinstance(hk, dict):
+            hk = {}
+            apps["restore_hotkey"] = hk
+        hk[exe] = value
+        return
     parts = path.split(".")
     cur = data
     for part in parts[:-1]:
@@ -216,7 +200,10 @@ def is_exportable(path: str) -> bool:
 
 def export_preset(cfg_obj) -> dict:
     items = {}
+    default_hotkeys = DEFAULTS["apps"]["restore_hotkey"]
     for path, default in iter_leaf_settings(DEFAULTS):
+        if path.startswith(HOTKEY_PREFIX):
+            continue  # T01_HOTKEY_EXPORT: apps.restore_hotkey 按实际扁平表导出（支持自定义/含点号可执行名）
         if not is_exportable(path):
             continue
         value = cfg_obj.get(path, default)
@@ -229,6 +216,25 @@ def export_preset(cfg_obj) -> dict:
             "default": copy.deepcopy(default),
             "category": classify_setting(path),
             "description": DESCRIPTIONS.get(path, ""),
+        }
+    actual_hk = cfg_obj.get("apps.restore_hotkey", default_hotkeys)
+    if not isinstance(actual_hk, dict):
+        actual_hk = default_hotkeys
+    export_hk = {}
+    for exe, hk in actual_hk.items():
+        exe_name = str(exe).strip().lower()
+        if exe_name and isinstance(hk, str) and hk.strip():
+            export_hk[exe_name] = hk
+    for exe in sorted(export_hk):
+        path = HOTKEY_PREFIX + exe
+        value = export_hk[exe]
+        items[path] = {
+            "name": path,
+            "value": copy.deepcopy(value),
+            "type": _type_name(value),
+            "default": copy.deepcopy(default_hotkeys.get(exe, "")),
+            "category": classify_setting(path),
+            "description": DESCRIPTIONS.get("apps.restore_hotkey", ""),
         }
     return {
         "format": FORMAT,
@@ -323,8 +329,7 @@ def _validate_value(path: str, value, default) -> tuple[object, list[str]]:
         if path == "translate.base_url" and value and not re.match(r"^https?://", value, re.I):
             errors.append(f"字段 {path}：必须是 http:// 或 https:// 开头的地址")
         if path in ("hotkeys.toggle", "hotkeys.translate", "hotkeys.clipboard",
-                    "hotkeys.station", "hotkeys.screenshot", "apps.restore_hotkey.weixin.exe",
-                    "apps.restore_hotkey.wechat.exe"):
+                    "hotkeys.station", "hotkeys.screenshot") or path.startswith(HOTKEY_PREFIX):
             if not value.strip():
                 errors.append(f"字段 {path}：快捷键不能为空")
         return value, errors
@@ -507,6 +512,20 @@ def validate_preset(data) -> ImportResult:
                 res.errors.append(f"配置项 {path}：声明类型为 {declared_type!r}，但实际值为 {actual_type}")
                 continue
 
+        if path.startswith(HOTKEY_PREFIX):
+            # T01_HOTKEY_PATH: 可执行文件名整体保留（可含点号），不做路径拆分；安全过滤文件名
+            exe_raw = path[len(HOTKEY_PREFIX):]
+            exe = exe_raw.strip().lower()
+            if (not exe or exe in (".", "..") or len(exe) > 120 or any(ch in exe for ch in "/\\")
+                    or any(ord(ch) < 32 for ch in exe)):
+                res.errors.append(f"字段 {path}：可执行文件名无效")
+                continue
+            coerced, errs = _validate_value(HOTKEY_PREFIX + exe, value, "")
+            if errs:
+                res.errors.extend(errs)
+                continue
+            res.values[HOTKEY_PREFIX + exe] = coerced
+            continue
         if path not in KNOWN_LEAVES:
             res.unknown[path] = copy.deepcopy(raw_item)
             continue
@@ -630,6 +649,12 @@ def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) 
     # 保留设备专属路径键（launcher 若被适配通过则采用适配后的值）
     if "launcher" in result.values:
         new_data["launcher"] = copy.deepcopy(result.values["launcher"])
+    # T01_HOTKEY_IMPORT: 应用自定义（不在 DEFAULTS 叶子中）的扁平热键项，例如 my.app.exe
+    default_leaf_paths = {p for p, _d in iter_leaf_settings(DEFAULTS)}
+    for path, value in result.values.items():
+        if path.startswith(HOTKEY_PREFIX) and path not in default_leaf_paths:
+            _set_path(new_data, path, copy.deepcopy(value))
+            applied += 1
     preset_meta = new_data.setdefault("preset_import", {})
     if not isinstance(preset_meta, dict):
         preset_meta = {}
@@ -637,7 +662,7 @@ def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) 
     preset_meta["last_import_at"] = ts
     preset_meta["source_version"] = result.source_version
     preset_meta["unknown"] = copy.deepcopy(result.unknown or {})
-    cfg_obj.replace_data(new_data)
+    cfg_obj.replace_data(new_data, backup=False)  # apply_preset 已写备份，避免重复备份
     report = {
         "applied": applied,
         "defaults_filled": defaults_filled,

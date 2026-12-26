@@ -54,7 +54,7 @@
 | `island.corner_radius` | `50.09` | 用户可修改 | 灵动岛圆角上限 |
 | `island.expand_width` | `1060` | 用户可修改 | 展开宽度（px） |
 | `island.last_tab` | `""` | 系统内部 |  |
-| `dev.enabled` | `true` | 高级设置 | 开发者模式 |
+| `dev.enabled` | `false` | 高级设置 | 开发者模式 |
 | `dev.grid_on` | `false` | 高级设置 | 显示界面网格 |
 | `dev.grid_step` | `20` | 高级设置 | 网格间距（px，1 格） |
 | `dev.pet_border` | `false` | 高级设置 |  |
@@ -128,8 +128,6 @@
 | `translate.live_app` | `""` | 用户可修改 |  |
 | `apps.restore_hotkey.weixin.exe` | `Ctrl+Alt+W` | 高级设置 |  |
 | `apps.restore_hotkey.wechat.exe` | `Ctrl+Alt+W` | 高级设置 |  |
-| `apps.restore_hotkey.weixin.exe` | `Ctrl+Alt+W` | 高级设置 |  |
-| `apps.restore_hotkey.wechat.exe` | `Ctrl+Alt+W` | 高级设置 |  |
 | `mail.interval_s` | `120` | 高级设置 |  |
 | `mail.imap` | `[]` | 高级设置 |  |
 | `live.models_dir` | `models` | 高级设置 |  |
@@ -163,7 +161,7 @@
 | `workbench.layout_ver` | `1` | 系统内部 |  |
 | `controls.layout` | `{}` | 系统内部 |  |
 | `controls.layout_ver` | `1` | 系统内部 |  |
-| `station.drag_action` | `move` | 用户可修改 | 文件拖入中转站动作：copy / move |
+| `station.drag_action` | `copy` | 用户可修改 | 文件拖入中转站动作：copy / move |
 | `station.warn_count` | `20` | 用户可修改 | 中转站条目数量提醒阈值 |
 | `station.min_free_gb` | `1.0` | 用户可修改 | 中转站写入前保留的最小磁盘空间（GB） |
 | `clipboard.max` | `10` | 用户可修改 | 剪贴板保留条数 |
@@ -176,6 +174,8 @@
 | `preset_import.last_import_at` | `""` | 系统内部 |  |
 | `preset_import.source_version` | `""` | 系统内部 |  |
 | `preset_import.unknown` | `{}` | 系统内部 |  |
+| `config_meta.schema_version` | `2` | 系统内部 |  |
+| `config_meta.dev_enabled_by_user` | `false` | 系统内部 |  |
 
 ## 首次启动引导状态
 

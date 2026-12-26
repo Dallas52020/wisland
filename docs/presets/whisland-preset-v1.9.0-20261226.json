@@ -250,7 +250,7 @@
     },
     "dev.enabled": {
       "name": "dev.enabled",
-      "value": true,
+      "value": false,
       "type": "boolean",
       "default": false,
       "category": "advanced",
@@ -909,7 +909,7 @@
     },
     "station.drag_action": {
       "name": "station.drag_action",
-      "value": "move",
+      "value": "copy",
       "type": "string",
       "default": "copy",
       "category": "user",

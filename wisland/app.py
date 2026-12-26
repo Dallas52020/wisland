@@ -591,7 +591,17 @@ def main():
         island.refresh_pages()
 
     def reload_cfg():
-        cfg.load()
+        # T01_RELOAD_TX: 校验/迁移失败时保留上次有效配置与界面状态，并给出可操作错误提示
+        try:
+            ok = cfg.load()
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            ok = False
+            cfg.load_error = f"配置重载失败：{exc}"
+        if not ok:
+            island.activity({"glyph": G.GEAR, "title": "配置重载失败",
+                             "sub": (cfg.load_error or "配置无效")[:48]}, 4.0)
+            return False
         _apply_page_order()
         apply_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
@@ -599,6 +609,7 @@ def main():
         P["home"].build_launcher()
         ctx.weather.refresh()
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
+        return True
 
     def build_menu(menu: QtWidgets.QMenu):
         pm = menu.addMenu("显示页面")
@@ -733,7 +744,13 @@ def main():
                             confirm_text="恢复默认并重启", cancel_text="取消")
 
         def _yes():
-            cfg.reset_defaults()
+            try:
+                cfg.reset_defaults()
+            except Exception as exc:  # noqa: BLE001
+                traceback.print_exc()
+                island.activity({"glyph": G.GEAR, "title": "恢复默认设置失败",
+                                 "sub": str(exc)[:48]}, 4.0)
+                return
             restart_app()
 
         def _closed():
@@ -806,7 +823,7 @@ def main():
         "get_playlist_dir": lambda: cfg.get("media.playlist_dir", ""),
         "set_playlist_dir": lambda p: (cfg.set("media.playlist_dir", p), ctx.local_player.load_folder(p)),
         "get_dev_enabled": lambda: bool(cfg.get("dev.enabled", False)),
-        "dev_enabled": lambda on: cfg.set("dev.enabled", bool(on)),
+        "dev_enabled": lambda on: cfg.set_dev_enabled(bool(on)),  # T01_DEV_RECORD: 持久化主动开启记录
         "get_debug_info": lambda: debug_info(),
         "open_log": lambda: os.startfile(str(DATA_DIR / "wisland.log")),
         "restart": restart_app,
@@ -1200,6 +1217,10 @@ def main():
         ctx.stocks.start()
     fs_timer.start()
     harness.start()
+    if getattr(cfg, "load_error", ""):
+        # T01_LOAD_ERROR_TOAST: 启动时配置损坏/迁移写入失败，给出可操作提示（配置保持默认/上次有效，原文件已另存备份）
+        QtCore.QTimer.singleShot(900, lambda msg=str(cfg.load_error): island.activity(
+            {"glyph": G.GEAR, "title": "配置读取异常", "sub": msg[:48]}, 5.0))
     if cfg.needs_onboarding():
         QtCore.QTimer.singleShot(650, lambda: show_onboarding(False))
 

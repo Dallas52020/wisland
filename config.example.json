@@ -42,7 +42,7 @@
     "last_tab": ""
   },
   "dev": {
-    "enabled": true,
+    "enabled": false,
     "grid_on": false,
     "grid_step": 20,
     "pet_border": false
@@ -188,13 +188,7 @@
   "apps": {
     "restore_hotkey": {
       "weixin.exe": "Ctrl+Alt+W",
-      "wechat.exe": "Ctrl+Alt+W",
-      "weixin": {
-        "exe": "Ctrl+Alt+W"
-      },
-      "wechat": {
-        "exe": "Ctrl+Alt+W"
-      }
+      "wechat.exe": "Ctrl+Alt+W"
     }
   },
   "mail": {
@@ -249,7 +243,7 @@
     "layout_ver": 1
   },
   "station": {
-    "drag_action": "move",
+    "drag_action": "copy",
     "warn_count": 20,
     "min_free_gb": 1.0
   },
@@ -275,5 +269,9 @@
     "last_import_at": "",
     "source_version": "",
     "unknown": {}
+  },
+  "config_meta": {
+    "schema_version": 2,
+    "dev_enabled_by_user": false
   }
 }
