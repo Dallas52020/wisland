@@ -254,6 +254,43 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+# DEFAULT_PRESET: 新用户默认设置预设（来源 docs/presets/whisland-preset-v1.9.0-20261226.json）
+# 只列出与基础默认值不同的配置项；新建 config.json 与「恢复默认设置」均使用最终 DEFAULTS。
+DEFAULT_PRESET_OVERRIDES: dict = {'island': {'theme': 'black',
+            'ball_mounted': [],
+            'ball_available': [],
+            'clock_center': True,
+            'clock_ball_style': 'pointer_sec',
+            'clock_ampm': True,
+            'weather_items': ['temp', 'wind'],
+            'style': 'float',
+            'center_locked': True,
+            'corner_radius': 50.09,
+            'expand_width': 1060},
+ 'dev': {'enabled': True, 'pet_border': False},
+ 'settings': {'remember_pos': True},
+ 'home': {'show_media': False, 'show_actions': False, 'show_launcher': False, 'show_ask': False},
+ 'ui': {'card_glass_enabled': 0.0,
+        'card_squircle_n': 2.729,
+        'card_radius_large': 29.869,
+        'card_radius_small': 88.0,
+        'card_scrim_top': 111.679,
+        'card_scrim_fade': 0.951,
+        'card_glow_top': 139.599,
+        'card_glow_bottom': 57.701,
+        'card_glow_width': 0.751,
+        'card_rim_glow_width': 0.657,
+        'card_rim_alpha': 9.81,
+        'card_glass_boost': -0.08,
+        'island_edge_width': 1.05},
+ 'weather': {'cities': [{'name': '北京', 'lat': 39.9075, 'lon': 116.3972, 'country': 'CN'},
+                        {'name': '燕郊', 'lat': 39.9308, 'lon': 116.7922, 'country': 'CN'}]},
+ 'apps': {'restore_hotkey': {'weixin': {'exe': 'Ctrl+Alt+W'}, 'wechat': {'exe': 'Ctrl+Alt+W'}}},
+ 'station': {'drag_action': 'move'}}
+
+DEFAULTS = _merge(DEFAULTS, DEFAULT_PRESET_OVERRIDES)
+
+
 def expand(path: str) -> str:
     return os.path.expandvars(os.path.expanduser(str(path or "")))
 

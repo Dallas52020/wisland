@@ -2,6 +2,7 @@
 
 本文件由 `scripts/export_defaults.py` 从 `wisland/core/config.py` 的 `DEFAULTS` 自动生成，
 同时 `config.example.json` 与 `DEFAULTS` 保持一致。软件未配置任何内容时即按这些默认值启动运行。
+新用户默认值以 `docs/presets/whisland-preset-v1.9.0-20261226.json` 为准（`DEFAULT_PRESET_OVERRIDES` 合并进 `DEFAULTS`）。
 
 ## 配置分类说明
 
@@ -22,7 +23,7 @@
 | `island.screen_name` | `""` | 系统内部 |  |
 | `island.hidden_pages` | `[]` | 系统内部 |  |
 | `island.page_order` | `[]` | 系统内部 |  |
-| `island.theme` | `auto` | 用户可修改 | 界面主题：auto / light / dark / rouge / sky / fluid / black |
+| `island.theme` | `black` | 用户可修改 | 界面主题：auto / light / dark / rouge / sky / fluid / black |
 | `island.hide_fullscreen` | `false` | 用户可修改 | 前台全屏时自动隐藏 |
 | `island.hover_expand_ms` | `120` | 用户可修改 | 悬停多久后展开（毫秒） |
 | `island.collapse_delay_ms` | `320` | 用户可修改 | 鼠标离开后延迟收起（毫秒） |
@@ -34,49 +35,49 @@
 | `island.pinned` | `false` | 系统内部 |  |
 | `island.compact_view` | `clock` | 用户可修改 |  |
 | `island.ball_enabled` | `true` | 用户可修改 | 灵动球 / 功能挂载总开关 |
-| `island.ball_mounted` | `["clock", "weather", "date", "music"]` | 用户可修改 | 已挂载为灵动球的功能顺序 |
-| `island.ball_available` | `["clock", "weather", "date", "music"]` | 用户可修改 |  |
+| `island.ball_mounted` | `[]` | 用户可修改 | 已挂载为灵动球的功能顺序 |
+| `island.ball_available` | `[]` | 用户可修改 |  |
 | `island.ball_current` | `clock` | 系统内部 |  |
 | `island.ball_loop` | `false` | 用户可修改 |  |
 | `island.clock_seconds` | `true` | 用户可修改 | 灵动岛时钟显示秒 |
-| `island.clock_center` | `false` | 用户可修改 | 灵动岛时钟居中显示 |
-| `island.clock_ball_style` | `digits` | 用户可修改 |  |
-| `island.clock_ampm` | `false` | 用户可修改 | 时钟使用 12 小时制并显示 AM/PM |
-| `island.weather_items` | `["temp"]` | 用户可修改 | 天气挂载可选显示内容 |
+| `island.clock_center` | `true` | 用户可修改 | 灵动岛时钟居中显示 |
+| `island.clock_ball_style` | `pointer_sec` | 用户可修改 |  |
+| `island.clock_ampm` | `true` | 用户可修改 | 时钟使用 12 小时制并显示 AM/PM |
+| `island.weather_items` | `["temp", "wind"]` | 用户可修改 | 天气挂载可选显示内容 |
 | `island.weather_ball_item` | `temp` | 用户可修改 | 天气灵动球内容：temp 气温 / wind 风 |
 | `island.edge_strip` | `false` | 系统内部 |  |
 | `island.auto_cycle_s` | `30` | 用户可修改 | 时间天气与小形象自动轮换间隔（秒，0 = 不轮换） |
 | `island.passthrough` | `false` | 用户可修改 | 可穿透：鼠标穿过灵动岛，只响应右键 |
 | `island.always_on_top` | `true` | 用户可修改 | 全局置顶 |
-| `island.style` | `snap` | 用户可修改 | 灵动岛样式：snap 吸附 / float 悬浮 / strip 极简细边 |
-| `island.center_locked` | `false` | 用户可修改 | 锁定在屏幕边缘中点 |
-| `island.corner_radius` | `30.0` | 用户可修改 | 灵动岛圆角上限 |
-| `island.expand_width` | `660.0` | 用户可修改 | 展开宽度（px） |
+| `island.style` | `float` | 用户可修改 | 灵动岛样式：snap 吸附 / float 悬浮 / strip 极简细边 |
+| `island.center_locked` | `true` | 用户可修改 | 锁定在屏幕边缘中点 |
+| `island.corner_radius` | `50.09` | 用户可修改 | 灵动岛圆角上限 |
+| `island.expand_width` | `1060` | 用户可修改 | 展开宽度（px） |
 | `island.last_tab` | `""` | 系统内部 |  |
-| `dev.enabled` | `false` | 高级设置 | 开发者模式 |
+| `dev.enabled` | `true` | 高级设置 | 开发者模式 |
 | `dev.grid_on` | `false` | 高级设置 | 显示界面网格 |
 | `dev.grid_step` | `20` | 高级设置 | 网格间距（px，1 格） |
-| `dev.pet_border` | `true` | 高级设置 |  |
-| `settings.remember_pos` | `false` | 用户可修改 |  |
+| `dev.pet_border` | `false` | 高级设置 |  |
+| `settings.remember_pos` | `true` | 用户可修改 |  |
 | `settings.win_pos` | `null` | 系统内部 |  |
-| `home.show_media` | `true` | 用户可修改 | 主页显示播放卡片 |
-| `home.show_actions` | `true` | 用户可修改 | 主页显示快捷操作 |
+| `home.show_media` | `false` | 用户可修改 | 主页显示播放卡片 |
+| `home.show_actions` | `false` | 用户可修改 | 主页显示快捷操作 |
 | `home.show_pet` | `true` | 用户可修改 | 主页显示小形象 |
-| `home.show_launcher` | `true` | 用户可修改 | 主页显示启动器 |
-| `home.show_ask` | `true` | 用户可修改 | 主页显示「问问小鲸」 |
-| `ui.card_glass_enabled` | `true` | 用户可修改 |  |
-| `ui.card_squircle_n` | `3.5` | 用户可修改 |  |
-| `ui.card_radius_large` | `56.0` | 用户可修改 |  |
-| `ui.card_radius_small` | `48.0` | 用户可修改 |  |
-| `ui.card_scrim_top` | `236.0` | 用户可修改 |  |
-| `ui.card_scrim_fade` | `0.72` | 用户可修改 |  |
-| `ui.card_glow_top` | `112.0` | 用户可修改 |  |
-| `ui.card_glow_bottom` | `46.0` | 用户可修改 |  |
-| `ui.card_glow_width` | `1.1` | 用户可修改 |  |
-| `ui.card_rim_glow_width` | `1.6` | 用户可修改 |  |
-| `ui.card_rim_alpha` | `30.0` | 用户可修改 |  |
-| `ui.card_glass_boost` | `0.0` | 用户可修改 |  |
-| `ui.island_edge_width` | `1.2` | 用户可修改 |  |
+| `home.show_launcher` | `false` | 用户可修改 | 主页显示启动器 |
+| `home.show_ask` | `false` | 用户可修改 | 主页显示「问问小鲸」 |
+| `ui.card_glass_enabled` | `0.0` | 用户可修改 |  |
+| `ui.card_squircle_n` | `2.729` | 用户可修改 |  |
+| `ui.card_radius_large` | `29.869` | 用户可修改 |  |
+| `ui.card_radius_small` | `88.0` | 用户可修改 |  |
+| `ui.card_scrim_top` | `111.679` | 用户可修改 |  |
+| `ui.card_scrim_fade` | `0.951` | 用户可修改 |  |
+| `ui.card_glow_top` | `139.599` | 用户可修改 |  |
+| `ui.card_glow_bottom` | `57.701` | 用户可修改 |  |
+| `ui.card_glow_width` | `0.751` | 用户可修改 |  |
+| `ui.card_rim_glow_width` | `0.657` | 用户可修改 |  |
+| `ui.card_rim_alpha` | `9.81` | 用户可修改 |  |
+| `ui.card_glass_boost` | `-0.08` | 用户可修改 |  |
+| `ui.island_edge_width` | `1.05` | 用户可修改 |  |
 | `hotkeys.toggle` | `Ctrl+Alt+I` | 用户可修改 | 展开 / 收起灵动岛 |
 | `hotkeys.translate` | `Ctrl+Alt+J` | 用户可修改 | 翻译剪贴板文本 |
 | `hotkeys.clipboard` | `Ctrl+Alt+V` | 用户可修改 | 打开剪贴板页 |
@@ -115,7 +116,7 @@
 | `weather.units` | `metric` | 用户可修改 |  |
 | `weather.lang` | `zh_cn` | 用户可修改 |  |
 | `weather.interval_min` | `15` | 用户可修改 | 天气刷新间隔（分钟） |
-| `weather.cities` | `[]` | 用户可修改 |  |
+| `weather.cities` | `[{"name": "北京", "lat": 39.9075, "lon": 116.3972, "country": "CN"}, {"name": "燕郊", "lat": 39.9308, "lon": 116.7922, "country": "CN"}]` | 用户可修改 |  |
 | `brightness.twinkle` | `""` | 用户可修改 |  |
 | `clash.config_dir` | `%APPDATA%/io.github.clash-verge-rev.clash-verge-rev` | 高级设置 |  |
 | `clash.proxy_port` | `7897` | 高级设置 |  |
@@ -125,6 +126,8 @@
 | `translate.model` | `deepseek-flash` | 用户可修改 | 翻译模型 |
 | `translate.import_from` | `""` | 用户可修改 |  |
 | `translate.live_app` | `""` | 用户可修改 |  |
+| `apps.restore_hotkey.weixin.exe` | `Ctrl+Alt+W` | 高级设置 |  |
+| `apps.restore_hotkey.wechat.exe` | `Ctrl+Alt+W` | 高级设置 |  |
 | `apps.restore_hotkey.weixin.exe` | `Ctrl+Alt+W` | 高级设置 |  |
 | `apps.restore_hotkey.wechat.exe` | `Ctrl+Alt+W` | 高级设置 |  |
 | `mail.interval_s` | `120` | 高级设置 |  |
@@ -160,7 +163,7 @@
 | `workbench.layout_ver` | `1` | 系统内部 |  |
 | `controls.layout` | `{}` | 系统内部 |  |
 | `controls.layout_ver` | `1` | 系统内部 |  |
-| `station.drag_action` | `copy` | 用户可修改 | 文件拖入中转站动作：copy / move |
+| `station.drag_action` | `move` | 用户可修改 | 文件拖入中转站动作：copy / move |
 | `station.warn_count` | `20` | 用户可修改 | 中转站条目数量提醒阈值 |
 | `station.min_free_gb` | `1.0` | 用户可修改 | 中转站写入前保留的最小磁盘空间（GB） |
 | `clipboard.max` | `10` | 用户可修改 | 剪贴板保留条数 |

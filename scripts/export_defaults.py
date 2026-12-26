@@ -95,6 +95,7 @@ def main() -> int:
         "",
         "本文件由 `scripts/export_defaults.py` 从 `wisland/core/config.py` 的 `DEFAULTS` 自动生成，",
         "同时 `config.example.json` 与 `DEFAULTS` 保持一致。软件未配置任何内容时即按这些默认值启动运行。",
+        "新用户默认值以 `docs/presets/whisland-preset-v1.9.0-20261226.json` 为准（`DEFAULT_PRESET_OVERRIDES` 合并进 `DEFAULTS`）。",
         "",
         "## 配置分类说明",
         "",

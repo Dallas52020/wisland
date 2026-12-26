@@ -1,0 +1,951 @@
+{
+  "format": "whisland-settings-preset",
+  "format_version": 1,
+  "app_version": "1.9.0",
+  "exported_at": "2026-12-26 20:08:32",
+  "notes": "灵动小鲸设置预设：包含跨设备可用的设置项，缺失项导入时按默认值补齐；设备专属路径与系统内部状态不会导出。预设中的 API Key 为明文，请勿公开分享。",
+  "device_independent": true,
+  "excluded_device_fields": [
+    "brightness.twinkle",
+    "clash.app",
+    "clash.config_dir",
+    "launcher",
+    "media.playlist_dir",
+    "notify.open.mail",
+    "notify.open.qq",
+    "notify.open.wechat",
+    "translate.live_app"
+  ],
+  "items": {
+    "island.theme": {
+      "name": "island.theme",
+      "value": "black",
+      "type": "string",
+      "default": "auto",
+      "category": "user",
+      "description": "界面主题"
+    },
+    "island.hide_fullscreen": {
+      "name": "island.hide_fullscreen",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": "前台全屏时隐藏灵动岛"
+    },
+    "island.hover_expand_ms": {
+      "name": "island.hover_expand_ms",
+      "value": 120,
+      "type": "number",
+      "default": 120,
+      "category": "user",
+      "description": "悬停展开延迟（毫秒）"
+    },
+    "island.collapse_delay_ms": {
+      "name": "island.collapse_delay_ms",
+      "value": 320,
+      "type": "number",
+      "default": 320,
+      "category": "user",
+      "description": "离开后收起延迟（毫秒）"
+    },
+    "island.exclude_from_capture": {
+      "name": "island.exclude_from_capture",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": ""
+    },
+    "island.blur_fps": {
+      "name": "island.blur_fps",
+      "value": 8,
+      "type": "number",
+      "default": 8,
+      "category": "user",
+      "description": ""
+    },
+    "island.scale": {
+      "name": "island.scale",
+      "value": 1.0,
+      "type": "number",
+      "default": 1.0,
+      "category": "user",
+      "description": ""
+    },
+    "island.default_tab": {
+      "name": "island.default_tab",
+      "value": "home",
+      "type": "string",
+      "default": "home",
+      "category": "user",
+      "description": ""
+    },
+    "island.expand_mode": {
+      "name": "island.expand_mode",
+      "value": "hover",
+      "type": "string",
+      "default": "hover",
+      "category": "user",
+      "description": "展开方式：悬停 / 常驻 / 长关"
+    },
+    "island.compact_view": {
+      "name": "island.compact_view",
+      "value": "clock",
+      "type": "string",
+      "default": "clock",
+      "category": "user",
+      "description": ""
+    },
+    "island.ball_enabled": {
+      "name": "island.ball_enabled",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "灵动球 / 功能挂载总开关"
+    },
+    "island.ball_mounted": {
+      "name": "island.ball_mounted",
+      "value": [],
+      "type": "array",
+      "default": [
+        "clock",
+        "weather",
+        "date",
+        "music"
+      ],
+      "category": "user",
+      "description": "已挂载为灵动球的功能"
+    },
+    "island.ball_available": {
+      "name": "island.ball_available",
+      "value": [],
+      "type": "array",
+      "default": [
+        "clock",
+        "weather",
+        "date",
+        "music"
+      ],
+      "category": "user",
+      "description": ""
+    },
+    "island.ball_loop": {
+      "name": "island.ball_loop",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": ""
+    },
+    "island.clock_seconds": {
+      "name": "island.clock_seconds",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "灵动岛时钟显示秒"
+    },
+    "island.clock_center": {
+      "name": "island.clock_center",
+      "value": true,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": "灵动岛时钟居中"
+    },
+    "island.clock_ball_style": {
+      "name": "island.clock_ball_style",
+      "value": "pointer_sec",
+      "type": "string",
+      "default": "digits",
+      "category": "user",
+      "description": ""
+    },
+    "island.clock_ampm": {
+      "name": "island.clock_ampm",
+      "value": true,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": "12 小时制 AM/PM"
+    },
+    "island.weather_items": {
+      "name": "island.weather_items",
+      "value": [
+        "temp",
+        "wind"
+      ],
+      "type": "array",
+      "default": [
+        "temp"
+      ],
+      "category": "user",
+      "description": "天气挂载可选显示项"
+    },
+    "island.weather_ball_item": {
+      "name": "island.weather_ball_item",
+      "value": "temp",
+      "type": "string",
+      "default": "temp",
+      "category": "user",
+      "description": "天气灵动球内容（气温 / 风）"
+    },
+    "island.auto_cycle_s": {
+      "name": "island.auto_cycle_s",
+      "value": 30,
+      "type": "number",
+      "default": 30,
+      "category": "user",
+      "description": "收起态视图自动轮换间隔（秒）"
+    },
+    "island.passthrough": {
+      "name": "island.passthrough",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": "鼠标可穿透灵动岛"
+    },
+    "island.always_on_top": {
+      "name": "island.always_on_top",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "全局置顶"
+    },
+    "island.style": {
+      "name": "island.style",
+      "value": "float",
+      "type": "string",
+      "default": "snap",
+      "category": "user",
+      "description": "灵动岛样式：吸附 / 悬浮 / 极简细边"
+    },
+    "island.center_locked": {
+      "name": "island.center_locked",
+      "value": true,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": ""
+    },
+    "island.corner_radius": {
+      "name": "island.corner_radius",
+      "value": 50.09,
+      "type": "number",
+      "default": 30.0,
+      "category": "user",
+      "description": "灵动岛圆角上限"
+    },
+    "island.expand_width": {
+      "name": "island.expand_width",
+      "value": 1060,
+      "type": "number",
+      "default": 660.0,
+      "category": "user",
+      "description": "展开宽度（px）"
+    },
+    "dev.enabled": {
+      "name": "dev.enabled",
+      "value": true,
+      "type": "boolean",
+      "default": false,
+      "category": "advanced",
+      "description": "开发者模式"
+    },
+    "dev.grid_on": {
+      "name": "dev.grid_on",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "advanced",
+      "description": ""
+    },
+    "dev.grid_step": {
+      "name": "dev.grid_step",
+      "value": 20,
+      "type": "number",
+      "default": 20,
+      "category": "advanced",
+      "description": "网格间距（px）"
+    },
+    "dev.pet_border": {
+      "name": "dev.pet_border",
+      "value": false,
+      "type": "boolean",
+      "default": true,
+      "category": "advanced",
+      "description": ""
+    },
+    "settings.remember_pos": {
+      "name": "settings.remember_pos",
+      "value": true,
+      "type": "boolean",
+      "default": false,
+      "category": "user",
+      "description": ""
+    },
+    "home.show_media": {
+      "name": "home.show_media",
+      "value": false,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "主页显示播放卡片"
+    },
+    "home.show_actions": {
+      "name": "home.show_actions",
+      "value": false,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "主页显示快捷操作"
+    },
+    "home.show_pet": {
+      "name": "home.show_pet",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "主页显示小形象"
+    },
+    "home.show_launcher": {
+      "name": "home.show_launcher",
+      "value": false,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "主页显示启动器"
+    },
+    "home.show_ask": {
+      "name": "home.show_ask",
+      "value": false,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "主页显示问问小鲸"
+    },
+    "ui.card_glass_enabled": {
+      "name": "ui.card_glass_enabled",
+      "value": 0.0,
+      "type": "number",
+      "default": true,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_squircle_n": {
+      "name": "ui.card_squircle_n",
+      "value": 2.729,
+      "type": "number",
+      "default": 3.5,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_radius_large": {
+      "name": "ui.card_radius_large",
+      "value": 29.869,
+      "type": "number",
+      "default": 56.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_radius_small": {
+      "name": "ui.card_radius_small",
+      "value": 88.0,
+      "type": "number",
+      "default": 48.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_scrim_top": {
+      "name": "ui.card_scrim_top",
+      "value": 111.679,
+      "type": "number",
+      "default": 236.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_scrim_fade": {
+      "name": "ui.card_scrim_fade",
+      "value": 0.951,
+      "type": "number",
+      "default": 0.72,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_glow_top": {
+      "name": "ui.card_glow_top",
+      "value": 139.599,
+      "type": "number",
+      "default": 112.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_glow_bottom": {
+      "name": "ui.card_glow_bottom",
+      "value": 57.701,
+      "type": "number",
+      "default": 46.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_glow_width": {
+      "name": "ui.card_glow_width",
+      "value": 0.751,
+      "type": "number",
+      "default": 1.1,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_rim_glow_width": {
+      "name": "ui.card_rim_glow_width",
+      "value": 0.657,
+      "type": "number",
+      "default": 1.6,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_rim_alpha": {
+      "name": "ui.card_rim_alpha",
+      "value": 9.81,
+      "type": "number",
+      "default": 30.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.card_glass_boost": {
+      "name": "ui.card_glass_boost",
+      "value": -0.08,
+      "type": "number",
+      "default": 0.0,
+      "category": "user",
+      "description": ""
+    },
+    "ui.island_edge_width": {
+      "name": "ui.island_edge_width",
+      "value": 1.05,
+      "type": "number",
+      "default": 1.2,
+      "category": "user",
+      "description": ""
+    },
+    "hotkeys.toggle": {
+      "name": "hotkeys.toggle",
+      "value": "Ctrl+Alt+I",
+      "type": "string",
+      "default": "Ctrl+Alt+I",
+      "category": "user",
+      "description": "展开 / 收起热键"
+    },
+    "hotkeys.translate": {
+      "name": "hotkeys.translate",
+      "value": "Ctrl+Alt+J",
+      "type": "string",
+      "default": "Ctrl+Alt+J",
+      "category": "user",
+      "description": "翻译剪贴板热键"
+    },
+    "hotkeys.clipboard": {
+      "name": "hotkeys.clipboard",
+      "value": "Ctrl+Alt+V",
+      "type": "string",
+      "default": "Ctrl+Alt+V",
+      "category": "user",
+      "description": "剪贴板热键"
+    },
+    "hotkeys.station": {
+      "name": "hotkeys.station",
+      "value": "Ctrl+Alt+S",
+      "type": "string",
+      "default": "Ctrl+Alt+S",
+      "category": "user",
+      "description": "文件中转站热键"
+    },
+    "hotkeys.screenshot": {
+      "name": "hotkeys.screenshot",
+      "value": "Ctrl+Alt+A",
+      "type": "string",
+      "default": "Ctrl+Alt+A",
+      "category": "user",
+      "description": "截图热键"
+    },
+    "media.auto_show": {
+      "name": "media.auto_show",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "播放时自动切到音乐视图"
+    },
+    "media.lyrics": {
+      "name": "media.lyrics",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "收起态显示歌词"
+    },
+    "media.netease_log": {
+      "name": "media.netease_log",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "user",
+      "description": "读取网易云本地日志"
+    },
+    "media.priority": {
+      "name": "media.priority",
+      "value": [
+        "cloudmusic",
+        "bilibili",
+        "chrome",
+        "zen",
+        "msedge",
+        "firefox"
+      ],
+      "type": "array",
+      "default": [
+        "cloudmusic",
+        "bilibili",
+        "chrome",
+        "zen",
+        "msedge",
+        "firefox"
+      ],
+      "category": "user",
+      "description": ""
+    },
+    "stocks.watchlist": {
+      "name": "stocks.watchlist",
+      "value": [
+        "sh000001",
+        "sz399001",
+        "sz399006",
+        "hk00700",
+        "usAAPL",
+        "usNVDA",
+        "usQQQ"
+      ],
+      "type": "array",
+      "default": [
+        "sh000001",
+        "sz399001",
+        "sz399006",
+        "hk00700",
+        "usAAPL",
+        "usNVDA",
+        "usQQQ"
+      ],
+      "category": "user",
+      "description": ""
+    },
+    "stocks.interval": {
+      "name": "stocks.interval",
+      "value": 5,
+      "type": "number",
+      "default": 5,
+      "category": "user",
+      "description": "股票刷新间隔（秒）"
+    },
+    "stocks.pct_alert": {
+      "name": "stocks.pct_alert",
+      "value": 3.0,
+      "type": "number",
+      "default": 3.0,
+      "category": "user",
+      "description": "涨跌幅提醒阈值（%）"
+    },
+    "weather.api_key": {
+      "name": "weather.api_key",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "user",
+      "description": "OpenWeather API Key（可选）"
+    },
+    "weather.city": {
+      "name": "weather.city",
+      "value": "上海",
+      "type": "string",
+      "default": "上海",
+      "category": "user",
+      "description": "默认天气城市"
+    },
+    "weather.units": {
+      "name": "weather.units",
+      "value": "metric",
+      "type": "string",
+      "default": "metric",
+      "category": "user",
+      "description": ""
+    },
+    "weather.lang": {
+      "name": "weather.lang",
+      "value": "zh_cn",
+      "type": "string",
+      "default": "zh_cn",
+      "category": "user",
+      "description": ""
+    },
+    "weather.interval_min": {
+      "name": "weather.interval_min",
+      "value": 15,
+      "type": "number",
+      "default": 15,
+      "category": "user",
+      "description": "天气刷新间隔（分钟）"
+    },
+    "weather.cities": {
+      "name": "weather.cities",
+      "value": [
+        {
+          "name": "北京",
+          "lat": 39.9075,
+          "lon": 116.3972,
+          "country": "CN"
+        },
+        {
+          "name": "燕郊",
+          "lat": 39.9308,
+          "lon": 116.7922,
+          "country": "CN"
+        }
+      ],
+      "type": "array",
+      "default": [],
+      "category": "user",
+      "description": ""
+    },
+    "clash.proxy_port": {
+      "name": "clash.proxy_port",
+      "value": 7897,
+      "type": "number",
+      "default": 7897,
+      "category": "advanced",
+      "description": ""
+    },
+    "translate.api_key": {
+      "name": "translate.api_key",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "user",
+      "description": "DeepSeek API Key（敏感，请勿公开分享预设）"
+    },
+    "translate.base_url": {
+      "name": "translate.base_url",
+      "value": "https://api.deepseek.com",
+      "type": "string",
+      "default": "https://api.deepseek.com",
+      "category": "user",
+      "description": "翻译接口地址"
+    },
+    "translate.model": {
+      "name": "translate.model",
+      "value": "deepseek-flash",
+      "type": "string",
+      "default": "deepseek-flash",
+      "category": "user",
+      "description": "翻译模型"
+    },
+    "translate.import_from": {
+      "name": "translate.import_from",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "user",
+      "description": ""
+    },
+    "apps.restore_hotkey.weixin.exe": {
+      "name": "apps.restore_hotkey.weixin.exe",
+      "value": "Ctrl+Alt+W",
+      "type": "string",
+      "default": "Ctrl+Alt+W",
+      "category": "advanced",
+      "description": ""
+    },
+    "apps.restore_hotkey.wechat.exe": {
+      "name": "apps.restore_hotkey.wechat.exe",
+      "value": "Ctrl+Alt+W",
+      "type": "string",
+      "default": "Ctrl+Alt+W",
+      "category": "advanced",
+      "description": ""
+    },
+    "mail.interval_s": {
+      "name": "mail.interval_s",
+      "value": 120,
+      "type": "number",
+      "default": 120,
+      "category": "advanced",
+      "description": ""
+    },
+    "mail.imap": {
+      "name": "mail.imap",
+      "value": [],
+      "type": "array",
+      "default": [],
+      "category": "advanced",
+      "description": ""
+    },
+    "live.models_dir": {
+      "name": "live.models_dir",
+      "value": "models",
+      "type": "string",
+      "default": "models",
+      "category": "advanced",
+      "description": ""
+    },
+    "live.audio.source": {
+      "name": "live.audio.source",
+      "value": "loopback",
+      "type": "string",
+      "default": "loopback",
+      "category": "advanced",
+      "description": ""
+    },
+    "live.audio.device": {
+      "name": "live.audio.device",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "advanced",
+      "description": ""
+    },
+    "live.audio.block_ms": {
+      "name": "live.audio.block_ms",
+      "value": 80,
+      "type": "number",
+      "default": 80,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.vad.threshold": {
+      "name": "live.vad.threshold",
+      "value": 0.4,
+      "type": "number",
+      "default": 0.4,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.vad.min_silence_ms": {
+      "name": "live.vad.min_silence_ms",
+      "value": 350,
+      "type": "number",
+      "default": 350,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.vad.min_speech_ms": {
+      "name": "live.vad.min_speech_ms",
+      "value": 200,
+      "type": "number",
+      "default": 200,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.vad.max_segment_s": {
+      "name": "live.vad.max_segment_s",
+      "value": 10,
+      "type": "number",
+      "default": 10,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.partial": {
+      "name": "live.asr.partial",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.draft_mode": {
+      "name": "live.asr.draft_mode",
+      "value": "rolling",
+      "type": "string",
+      "default": "rolling",
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.draft_interval_ms": {
+      "name": "live.asr.draft_interval_ms",
+      "value": 500,
+      "type": "number",
+      "default": 500,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.draft_threads": {
+      "name": "live.asr.draft_threads",
+      "value": 4,
+      "type": "number",
+      "default": 4,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.final_engine": {
+      "name": "live.asr.final_engine",
+      "value": "parakeet",
+      "type": "string",
+      "default": "parakeet",
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.final_threads": {
+      "name": "live.asr.final_threads",
+      "value": 6,
+      "type": "number",
+      "default": 6,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.max_segment_s": {
+      "name": "live.asr.max_segment_s",
+      "value": 10,
+      "type": "number",
+      "default": 10,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.asr.context_prompt": {
+      "name": "live.asr.context_prompt",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.translate.enabled": {
+      "name": "live.translate.enabled",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.translate.live": {
+      "name": "live.translate.live",
+      "value": true,
+      "type": "boolean",
+      "default": true,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.translate.live_min_interval_ms": {
+      "name": "live.translate.live_min_interval_ms",
+      "value": 900,
+      "type": "number",
+      "default": 900,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.translate.live_min_new_chars": {
+      "name": "live.translate.live_min_new_chars",
+      "value": 4,
+      "type": "number",
+      "default": 4,
+      "category": "advanced",
+      "description": ""
+    },
+    "live.translate.context_lines": {
+      "name": "live.translate.context_lines",
+      "value": 3,
+      "type": "number",
+      "default": 3,
+      "category": "advanced",
+      "description": ""
+    },
+    "learn.deck": {
+      "name": "learn.deck",
+      "value": "日语::生词",
+      "type": "string",
+      "default": "日语::生词",
+      "category": "advanced",
+      "description": "Anki 牌组"
+    },
+    "learn.ankiconnect_url": {
+      "name": "learn.ankiconnect_url",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "advanced",
+      "description": ""
+    },
+    "learn.auto_sync": {
+      "name": "learn.auto_sync",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "advanced",
+      "description": "自动同步到 Anki"
+    },
+    "learn.screenshot": {
+      "name": "learn.screenshot",
+      "value": false,
+      "type": "boolean",
+      "default": false,
+      "category": "advanced",
+      "description": ""
+    },
+    "learn.player_title": {
+      "name": "learn.player_title",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "advanced",
+      "description": ""
+    },
+    "learn.source": {
+      "name": "learn.source",
+      "value": "",
+      "type": "string",
+      "default": "",
+      "category": "advanced",
+      "description": ""
+    },
+    "station.drag_action": {
+      "name": "station.drag_action",
+      "value": "move",
+      "type": "string",
+      "default": "copy",
+      "category": "user",
+      "description": "文件拖入中转站动作（复制 / 移动）"
+    },
+    "station.warn_count": {
+      "name": "station.warn_count",
+      "value": 20,
+      "type": "number",
+      "default": 20,
+      "category": "user",
+      "description": "中转站条目数量提醒阈值"
+    },
+    "station.min_free_gb": {
+      "name": "station.min_free_gb",
+      "value": 1.0,
+      "type": "number",
+      "default": 1.0,
+      "category": "user",
+      "description": "中转站最小剩余磁盘空间（GB）"
+    },
+    "clipboard.max": {
+      "name": "clipboard.max",
+      "value": 10,
+      "type": "number",
+      "default": 10,
+      "category": "user",
+      "description": "剪贴板保留条数"
+    },
+    "recorder.audio_source": {
+      "name": "recorder.audio_source",
+      "value": "mic",
+      "type": "string",
+      "default": "mic",
+      "category": "user",
+      "description": "录音来源（麦克风 / 系统声音）"
+    }
+  }
+}
