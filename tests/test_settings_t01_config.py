@@ -63,7 +63,12 @@ try:
         check("defaults", c.get("dev.enabled") is False and c.get("station.drag_action") == "copy"
               and c.get("island.theme") == "black" and c.get("island.ball_mounted") == []
               and c.get("config_meta") == {"schema_version": 2, "dev_enabled_by_user": False})
-        check("preset_count_109", len(presetmod.export_preset(c)["items"]) == 109)
+        exp0 = presetmod.export_preset(c)
+        hk0 = c.get("apps.restore_hotkey") or {}
+        expect0 = len(presetmod.PRESET_SHAREABLE_PATHS) + len([k for k in hk0 if isinstance(hk0.get(k), str)])
+        check("preset_shareable_count", len(exp0["items"]) == expect0 == 96
+              and not any("api_key" in k or k == "mail.imap" for k in exp0["items"])
+              and "api_key" not in json.dumps(exp0, ensure_ascii=False).lower())
         leaves = [p for p, _ in cfgmod.iter_leaf_settings()]
         check("no_duplicate_leaves", len(leaves) == len(set(leaves)) == 160)  # T08: 新增内部字段 onboarding.legacy_record
 
@@ -144,7 +149,9 @@ try:
         iso.write({"apps": {"restore_hotkey": {"weixin.exe": "Ctrl+Alt+9", "my.app.exe": "Ctrl+Alt+8"}}})
         c = new_cfg()
         exp = presetmod.export_preset(c)
-        check("hotkey_custom_export", len(exp["items"]) == 110
+        hk1 = c.get("apps.restore_hotkey") or {}
+        expect1 = len(presetmod.PRESET_SHAREABLE_PATHS) + len([k for k in hk1 if isinstance(hk1.get(k), str)])
+        check("hotkey_custom_export", len(exp["items"]) == expect1 == 97
               and exp["items"]["apps.restore_hotkey.my.app.exe"]["value"] == "Ctrl+Alt+8")
         res = presetmod.validate_preset(exp)
         with Isolated("hk_import") as iso2:

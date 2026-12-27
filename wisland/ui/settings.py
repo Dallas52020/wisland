@@ -3141,9 +3141,9 @@ class SettingsPanel(QtWidgets.QWidget):
         self.report_entry = CategoryRow("__report__", "报告问题", "report", "反馈 Bug · 功能建议 · 附带诊断信息")
         self.report_entry.clicked.connect(lambda _cid: self._open_report_settings())
         # 设置管理区
-        b_export_preset = PillButton("导出设置预设 JSON", height=28)
+        b_export_preset = PillButton("导出预设", height=28)
         b_export_preset.clicked.connect(self._export_preset_dialog)
-        b_import_preset = PillButton("导入设置预设 JSON", height=28)
+        b_import_preset = PillButton("导入预设", height=28)
         b_import_preset.clicked.connect(self._import_preset_dialog)
         self.preset_status = Label("", 11.5, level=3, wrap=True)
         st = self.cb.get("get_preset_status", lambda: None)()
@@ -3159,9 +3159,8 @@ class SettingsPanel(QtWidgets.QWidget):
             self.update_entry, self.guide_entry, self.report_entry,
             10,
             Label("设置管理", 12, level=2),
-            Label("预设导入 / 导出（JSON）", 12, level=2),
-            _Para("把当前设置导出为 JSON 预设，可在其他设备导入并自动应用；"
-                  "导入前会自动备份当前配置，设备专属路径不会写入预设。预设中的 API Key 为明文，请勿公开分享。",
+            Label("设置预设", 12, level=2),
+            _Para("将当前设置保存为文件，或在其他设备上导入使用。预设不包含API Key和本机专属路径。",
                   11.5, 3),
             hbox(b_export_preset, b_import_preset, None, spacing=6),
             self.preset_status,
@@ -3178,8 +3177,19 @@ class SettingsPanel(QtWidgets.QWidget):
         box = getattr(self, "preset_status", None)
         if box is None:
             return
+        text = text or ""
         box.set_color(QtGui.QColor("#30d158") if ok else QtGui.QColor("#ff6b6b"))
-        box.setText(text or "")
+        box.setText(text)
+        try:
+            # T10_PRESET_STATUS_WRAP: 多行导入/忽略提示需要按实际宽度补足高度，避免被裁切
+            fm = QtGui.QFontMetrics(box.font_)
+            w = box.width() if box.width() > 120 else 430
+            h = fm.boundingRect(QtCore.QRect(0, 0, int(w), 0),
+                                int(QtCore.Qt.TextFlag.TextWordWrap), text or " ").height() + 6
+            box.setFixedHeight(max(18, int(h)))
+            box.updateGeometry()
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _preset_dir() -> str:

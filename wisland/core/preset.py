@@ -56,8 +56,102 @@ DEVICE_PATH_KEYS = {
     "notify.open.qq",
     "notify.open.wechat",
     "notify.open.mail",
+    "translate.import_from",
+    "live.models_dir",
 }
-DEVICE_ONLY_KEYS = DEVICE_PATH_KEYS | {"launcher"}
+DEVICE_ONLY_KEYS = DEVICE_PATH_KEYS | {"launcher", "live.audio.device", "clash.proxy_port", "learn.ankiconnect_url"}
+
+# T10_PRESET_SECURITY: 敏感凭据（绝不导出；导入时整项忽略、保留本机设置，且不写入 unknown）
+SENSITIVE_KEYS = frozenset({"translate.api_key", "weather.api_key", "mail.imap"})
+# 真实业务/个人数据（不导出；导入时忽略并保留本机数据）
+BUSINESS_DATA_KEYS = frozenset({"weather.city", "weather.cities", "stocks.watchlist", "learn.deck", "learn.source"})
+# 显式可共享字段白名单：仅以下静态叶子可导出/可导入；未来新增字段不会自动进入预设
+PRESET_SHAREABLE_PATHS = frozenset({
+    'clipboard.max', 'dev.enabled', 'dev.grid_on',
+    'dev.grid_step', 'dev.pet_border', 'home.show_actions',
+    'home.show_ask', 'home.show_launcher', 'home.show_media',
+    'home.show_pet', 'hotkeys.clipboard', 'hotkeys.screenshot',
+    'hotkeys.station', 'hotkeys.toggle', 'hotkeys.translate',
+    'island.always_on_top', 'island.auto_cycle_s', 'island.ball_available',
+    'island.ball_enabled', 'island.ball_loop', 'island.ball_mounted',
+    'island.blur_fps', 'island.center_locked', 'island.clock_ampm',
+    'island.clock_ball_style', 'island.clock_center', 'island.clock_seconds',
+    'island.collapse_delay_ms', 'island.compact_view', 'island.corner_radius',
+    'island.default_tab', 'island.exclude_from_capture', 'island.expand_mode',
+    'island.expand_width', 'island.hide_fullscreen', 'island.hover_expand_ms',
+    'island.passthrough', 'island.scale', 'island.style',
+    'island.theme', 'island.weather_ball_item', 'island.weather_items',
+    'learn.auto_sync', 'learn.player_title', 'learn.screenshot',
+    'live.asr.context_prompt', 'live.asr.draft_interval_ms', 'live.asr.draft_mode',
+    'live.asr.draft_threads', 'live.asr.final_engine', 'live.asr.final_threads',
+    'live.asr.max_segment_s', 'live.asr.partial', 'live.audio.block_ms',
+    'live.audio.source', 'live.translate.context_lines', 'live.translate.enabled',
+    'live.translate.live', 'live.translate.live_min_interval_ms', 'live.translate.live_min_new_chars',
+    'live.vad.max_segment_s', 'live.vad.min_silence_ms', 'live.vad.min_speech_ms',
+    'live.vad.threshold', 'mail.interval_s', 'media.auto_show',
+    'media.lyrics', 'media.netease_log', 'media.priority',
+    'recorder.audio_source', 'settings.remember_pos', 'station.drag_action',
+    'station.min_free_gb', 'station.warn_count', 'stocks.interval',
+    'stocks.pct_alert', 'translate.base_url', 'translate.model',
+    'ui.card_glass_boost', 'ui.card_glass_enabled', 'ui.card_glow_bottom',
+    'ui.card_glow_top', 'ui.card_glow_width', 'ui.card_radius_large',
+    'ui.card_radius_small', 'ui.card_rim_alpha', 'ui.card_rim_glow_width',
+    'ui.card_scrim_fade', 'ui.card_scrim_top', 'ui.card_squircle_n',
+    'ui.island_edge_width', 'weather.interval_min', 'weather.lang',
+    'weather.units',
+})
+_SENSITIVE_SEG_RE = re.compile(
+    r"(api[_-]?key|apikey|token|secret|password|passwd|pwd|authorization|auth[_-]?token|cookie|credential|private[_-]?key|access[_-]?key)",
+    re.I,
+)
+_SECRET_VALUE_RE = re.compile(
+    r"(^sk-[A-Za-z0-9_\-]{8,}|^gh[pousr]_[A-Za-z0-9]{10,}|^github_pat_[A-Za-z0-9_]{10,}|"
+    r"^AIza[0-9A-Za-z_\-]{20,}|^xox[baprs]-[A-Za-z0-9\-]{8,}|^Bearer\s+\S{8,})"
+)
+
+
+def is_sensitive_path(path: str) -> bool:
+    """T10: 是否为敏感凭据路径（显式集合或名称匹配密钥/令牌/密码等；动态热键路径除外）。"""
+    p = str(path or "").strip()
+    if not p:
+        return False
+    if p in SENSITIVE_KEYS:
+        return True
+    if p.startswith(HOTKEY_PREFIX):
+        return False
+    segs = [x for x in re.split(r"[.\/]+", p) if x]
+    return any(_SENSITIVE_SEG_RE.search(x) for x in segs)
+
+
+def _sanitize_unknown_value(value, depth: int = 0) -> tuple[object, bool]:
+    """T10: 清理未知字段中的敏感内容（敏感键名/疑似密钥字符串）。返回 (清理后值, 是否移除过敏感内容)。"""
+    if depth > MAX_DEPTH:
+        return None, True
+    if isinstance(value, dict):
+        out = {}
+        dropped = False
+        for k, v in value.items():
+            ks = str(k)
+            if is_sensitive_path(ks) or _SENSITIVE_SEG_RE.search(ks):
+                dropped = True
+                continue
+            sv, d = _sanitize_unknown_value(v, depth + 1)
+            out[ks] = sv
+            dropped = dropped or d
+        return out, dropped
+    if isinstance(value, list):
+        out = []
+        dropped = False
+        for it in value[:MAX_LIST]:
+            sv, d = _sanitize_unknown_value(it, depth + 1)
+            out.append(sv)
+            dropped = dropped or d
+        return out, dropped
+    if isinstance(value, str):
+        if _SECRET_VALUE_RE.search(value.strip()):
+            return "", True
+        return value, False
+    return value, False
 
 DESCRIPTIONS = {
     "apps.restore_hotkey": "托盘「唤醒应用窗口」热键（可执行文件名 -> 快捷键）",
@@ -114,7 +208,7 @@ DESCRIPTIONS = {
 STOCK_CODE_RE = re.compile(r"^(sh\d{6}|sz\d{6}|bj\d{6}|hk\d{5}|us[A-Za-z0-9.\-]{1,10})$", re.I)
 PATH_LIKE_KEYS = {
     "live.models_dir", "media.playlist_dir", "clash.config_dir", "clash.app",
-    "brightness.twinkle", "translate.live_app", *DEVICE_PATH_KEYS,
+    "brightness.twinkle", "translate.live_app", "translate.import_from", *DEVICE_PATH_KEYS,
 }
 DANGEROUS_PATH_RE = re.compile(
     r"(^|[\\/])\.\.([\\/]|$)|^\\\\[?.]\\|^\\\\[^\\]|[\x00-\x1f]|"
@@ -190,12 +284,10 @@ def _set_path(data: dict, path: str, value) -> None:
 
 
 def is_exportable(path: str) -> bool:
-    """跨设备预设中可导出的配置项：排除系统内部状态与设备专属路径。"""
-    if classify_setting(path) == "internal":
-        return False
-    if path in DEVICE_ONLY_KEYS:
-        return False
-    return True
+    """T10: 仅显式白名单内的可共享字段可导出（动态热键单独校验）；敏感凭据/设备专属/业务数据/内部状态一律排除。"""
+    if str(path).startswith(HOTKEY_PREFIX):
+        return True
+    return str(path) in PRESET_SHAREABLE_PATHS
 
 
 def export_preset(cfg_obj) -> dict:
@@ -223,7 +315,10 @@ def export_preset(cfg_obj) -> dict:
     export_hk = {}
     for exe, hk in actual_hk.items():
         exe_name = str(exe).strip().lower()
-        if exe_name and isinstance(hk, str) and hk.strip():
+        if (exe_name and exe_name not in (".", "..") and len(exe_name) <= 120
+                and not any(ch in exe_name for ch in "/\\")
+                and not any(ord(ch) < 32 for ch in exe_name)
+                and isinstance(hk, str) and hk.strip()):
             export_hk[exe_name] = hk
     for exe in sorted(export_hk):
         path = HOTKEY_PREFIX + exe
@@ -241,8 +336,8 @@ def export_preset(cfg_obj) -> dict:
         "format_version": FORMAT_VERSION,
         "app_version": VERSION,
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "notes": ("灵动小鲸设置预设：包含跨设备可用的设置项，缺失项导入时按默认值补齐；"
-                  "设备专属路径与系统内部状态不会导出。预设中的 API Key 为明文，请勿公开分享。"),
+        "notes": ("灵动小鲸设置预设：仅包含可安全分享的设置项，缺失项导入时按默认值补齐；"
+                  "不包含任何密钥凭据、设备专属路径、个人数据及系统内部状态。"),
         "device_independent": True,
         "excluded_device_fields": sorted(DEVICE_ONLY_KEYS),
         "items": items,
@@ -273,7 +368,7 @@ def _validate_path_string(path: str, value: str, errors: list) -> None:
         errors.append(f"字段 {path}：路径过长（超过 260 字符）")
         return
     if DANGEROUS_PATH_RE.search(value):
-        errors.append(f"字段 {path}：包含危险路径（不允许 .. 穿越、设备路径、UNC 或系统目录）：{value[:80]}")
+        errors.append(f"字段 {path}：包含危险路径（不允许 .. 穿越、设备路径、UNC 或系统目录）")
 
 
 def _validate_value(path: str, value, default) -> tuple[object, list[str]]:
@@ -304,7 +399,7 @@ def _validate_value(path: str, value, default) -> tuple[object, list[str]]:
         num = float(value)
         rng = RANGES.get(path)
         if rng is not None and not (rng[0] <= num <= rng[1]):
-            errors.append(f"字段 {path}：取值 {value} 超出允许范围 [{rng[0]}, {rng[1]}]")
+            errors.append(f"字段 {path}：取值超出允许范围 [{rng[0]}, {rng[1]}]")
         if isinstance(default, int):
             if isinstance(value, float) and not value.is_integer():
                 errors.append(f"字段 {path}：应为整数，实际为 {value}")
@@ -323,7 +418,7 @@ def _validate_value(path: str, value, default) -> tuple[object, list[str]]:
             return value, errors
         allowed = ENUMS.get(path)
         if allowed is not None and value not in allowed:
-            errors.append(f"字段 {path}：取值 {value!r} 不在允许列表 {sorted(allowed)} 内")
+            errors.append(f"字段 {path}：取值不在允许列表 {sorted(allowed)} 内")
         if path in PATH_LIKE_KEYS:
             _validate_path_string(path, value, errors)
         if path == "translate.base_url" and value and not re.match(r"^https?://", value, re.I):
@@ -422,6 +517,17 @@ class ImportResult:
     source_version: str = ""
     format_version: int = FORMAT_VERSION
     legacy: bool = False
+    ignored_api_keys: int = 0
+    ignored_sensitive_other: int = 0
+    ignored_device: int = 0
+    ignored_business: int = 0
+    ignored_internal: int = 0
+    ignored_other: int = 0
+    ignored_unknown: int = 0
+
+    def ignored_total(self) -> int:
+        return (self.ignored_api_keys + self.ignored_sensitive_other + self.ignored_device
+                + self.ignored_business + self.ignored_internal + self.ignored_other + self.ignored_unknown)
 
 
 KNOWN_TOP_KEYS = {"format", "format_version", "app_version", "version", "exported_at", "notes",
@@ -476,15 +582,29 @@ def validate_preset(data) -> ImportResult:
         res.errors.append("无法识别的预设文件：缺少 format 或 items 字段")
         return res
 
-    # 顶层未知字段仅保留记录
+    # 顶层未知字段仅保留记录（清洗敏感内容，含疑似密钥字符串）
     for k, v in data.items():
         if k not in KNOWN_TOP_KEYS:
-            res.unknown[f"__top_level__.{k}"] = copy.deepcopy(v)
+            if is_sensitive_path(str(k)) or _SENSITIVE_SEG_RE.search(str(k)):
+                res.ignored_sensitive_other += 1
+                continue
+            sv, dropped = _sanitize_unknown_value(copy.deepcopy(v))
+            if dropped:
+                res.ignored_sensitive_other += 1
+                continue
+            res.unknown[f"__top_level__.{k}"] = sv
 
     for raw_path, raw_item in items.items():
         path = str(raw_path).strip()
         if not path:
             res.errors.append("预设中存在空的配置项名称")
+            continue
+        # T10: 敏感凭据整项忽略（不读取/不校验/不保存值/不进入 unknown；不回显原值）
+        if is_sensitive_path(path):
+            if "api_key" in path.lower() or "apikey" in path.lower():
+                res.ignored_api_keys += 1
+            else:
+                res.ignored_sensitive_other += 1
             continue
         declared_type = None
         if canonical:
@@ -498,7 +618,11 @@ def validate_preset(data) -> ImportResult:
             declared_type = raw_item.get("type")
             extra = {k: v for k, v in raw_item.items() if k not in CANONICAL_ITEM_KEYS}
             if extra:
-                res.unknown[f"__item_meta__.{path}"] = copy.deepcopy(extra)
+                extra_clean, extra_dropped = _sanitize_unknown_value(copy.deepcopy(extra))
+                if extra_dropped:
+                    res.ignored_sensitive_other += 1
+                else:
+                    res.unknown[f"__item_meta__.{path}"] = extra_clean
         else:
             value = raw_item
 
@@ -527,40 +651,29 @@ def validate_preset(data) -> ImportResult:
             res.values[HOTKEY_PREFIX + exe] = coerced
             continue
         if path not in KNOWN_LEAVES:
-            res.unknown[path] = copy.deepcopy(raw_item)
+            # T10: 未知字段记录前清洗敏感内容；含敏感内容则整项忽略不转存
+            sv, dropped = _sanitize_unknown_value(copy.deepcopy(raw_item))
+            if dropped:
+                res.ignored_sensitive_other += 1
+                continue
+            res.unknown[path] = sv
+            res.ignored_unknown += 1
             continue
         default = KNOWN_LEAVES[path]
         cls = classify_setting(path)
         if cls == "internal" or path in ("onboarding", "preset_import") or path.startswith("onboarding.") \
                 or path.startswith("preset_import."):
+            res.ignored_internal += 1
             res.warnings.append(f"已忽略系统内部配置项 {path}（不随预设导入）")
             continue
-        if path in DEVICE_PATH_KEYS:
-            if not isinstance(value, str):
-                res.errors.append(f"字段 {path}：应为字符串路径，实际为 {_type_name(value)}")
-                continue
-            if not value.strip():
-                res.warnings.append(f"设备路径 {path} 为空，已保留当前设置")
-                continue
-            perr: list = []
-            _validate_path_string(path, value, perr)
-            if perr:
-                res.errors.extend(perr)
-                continue
-            exp = os.path.expandvars(os.path.expanduser(value))
-            if not os.path.exists(exp):
-                res.warnings.append(f"设备路径 {path} 在当前设备不存在，已跳过并保留当前设置，请重新选择：{value[:80]}")
-                continue
-            res.values[path] = value
-            continue
         if path == "launcher":
+            # T10: 仅做结构/危险路径安全校验；合法则忽略并保留本机快捷方式
             if not isinstance(value, list):
                 res.errors.append(f"字段 {path}：应为快捷方式数组，实际为 {_type_name(value)}")
                 continue
             if len(value) > 50:
                 res.errors.append(f"字段 {path}：快捷方式数量过多（{len(value)} > 50）")
                 continue
-            cleaned, dropped = [], 0
             bad = False
             for i, ent in enumerate(value):
                 if not isinstance(ent, dict):
@@ -581,20 +694,28 @@ def validate_preset(data) -> ImportResult:
                 if perr:
                     res.errors.extend(perr)
                     bad = True
-                    continue
-                exp = os.path.expandvars(os.path.expanduser(pth))
-                if os.path.exists(exp):
-                    cleaned.append({"name": nm.strip(), "path": pth})
-                else:
-                    dropped += 1
             if bad:
                 continue
-            if dropped:
-                res.warnings.append(f"launcher：有 {dropped} 个快捷方式路径在当前设备不存在，已跳过，请重新选择")
-            if cleaned:
-                res.values[path] = cleaned
-            else:
-                res.warnings.append("launcher：预设中的快捷方式路径在当前设备均不存在，已保留当前快捷方式")
+            res.ignored_device += 1
+            continue
+        if path in DEVICE_ONLY_KEYS:
+            # T10: 设备专属设置不导入（保留本机值）；保留类型/范围/危险路径校验
+            _coerced, errs = _validate_value(path, value, default)
+            if errs:
+                res.errors.extend(errs)
+                continue
+            res.ignored_device += 1
+            continue
+        if path in BUSINESS_DATA_KEYS:
+            # T10: 个人/业务数据不导入（保留本机数据）；保留类型校验
+            _coerced, errs = _validate_value(path, value, default)
+            if errs:
+                res.errors.extend(errs)
+                continue
+            res.ignored_business += 1
+            continue
+        if path not in PRESET_SHAREABLE_PATHS:
+            res.ignored_other += 1
             continue
         coerced, errs = _validate_value(path, value, default)
         if errs:
@@ -602,6 +723,16 @@ def validate_preset(data) -> ImportResult:
             continue
         res.values[path] = coerced
 
+    # T10: 简短反馈（不回显任何密钥/原值）
+    if res.ignored_api_keys:
+        res.warnings.insert(0, "已忽略预设中的 API Key，保留本机设置。")
+    if res.ignored_sensitive_other:
+        res.warnings.insert(1 if res.ignored_api_keys else 0,
+                            "已忽略预设中的其他敏感凭据，保留本机设置。")
+    if res.ignored_device:
+        res.warnings.append(f"已忽略 {res.ignored_device} 个设备专属设置，保留本机设置。")
+    if res.ignored_business:
+        res.warnings.append(f"已忽略 {res.ignored_business} 个个人/业务数据项，保留本机设置。")
     unknown_settings = {k: v for k, v in res.unknown.items() if not k.startswith("__")}
     if unknown_settings:
         res.warnings.append(f"已忽略 {len(unknown_settings)} 个未知配置项（已保留记录到 preset_import.unknown）")
@@ -619,12 +750,13 @@ def parse_preset_text(text: str) -> tuple[ImportResult, object]:
     return validate_preset(data), data
 
 
-def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) -> tuple[dict, Path]:
-    """应用已通过校验的预设：备份当前配置 → 补齐缺失默认值 → 原子写入 → 返回摘要与备份路径。"""
-    if not result.ok:
-        raise ValueError("预设校验未通过，不能应用")
-    ts = time.strftime("%Y-%m-%d %H:%M:%S")
-    bdir = Path(backup_dir) if backup_dir is not None else (DATA_DIR / "config_backups")
+def _write_backup_verified(cfg_obj, bdir: Path) -> Path:
+    """T10: 导入前备份当前有效配置并校验可读取/可解析（验证可恢复）后再提交修改。"""
+    snapshot = cfg_obj._persisted_snapshot() if hasattr(cfg_obj, "_persisted_snapshot") else cfg_obj.data
+    try:
+        raw = json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8")
+    except Exception as exc:  # noqa: BLE001
+        raise OSError(f"备份当前配置失败：{exc}") from exc
     bdir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     backup_path = bdir / f"config_{stamp}.json"
@@ -632,25 +764,60 @@ def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) 
     while backup_path.exists():
         backup_path = bdir / f"config_{stamp}_{idx}.json"
         idx += 1
-    backup_path.write_text(json.dumps(cfg_obj.data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = backup_path.with_suffix(backup_path.suffix + ".tmp")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, backup_path)
+        check = backup_path.read_bytes()
+        if check != raw:
+            raise OSError("备份校验失败（写回内容不一致）")
+        parsed = json.loads(check.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise OSError("备份校验失败（无法解析为配置对象）")
+    except Exception as exc:  # noqa: BLE001
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            backup_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise OSError(f"备份当前配置失败：{exc}") from exc
+    return backup_path
 
-    new_data = copy.deepcopy(cfg_obj.data)   # 保留系统内部 / 设备专属路径等当前值
+
+def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) -> tuple[dict, Path]:
+    """应用已通过校验的预设：验证备份 → 仅应用可共享白名单字段（其余保留本机值）→ 原子写入；返回摘要与备份路径。"""
+    if not result.ok:
+        raise ValueError("预设校验未通过，不能应用")
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    bdir = Path(backup_dir) if backup_dir is not None else (DATA_DIR / "config_backups")
+    backup_path = _write_backup_verified(cfg_obj, bdir)
+
+    new_data = copy.deepcopy(cfg_obj.data)   # 保留系统内部 / 设备专属 / 敏感凭据 / 业务数据等本机值
     applied = 0
     defaults_filled = 0
+    default_leaf_paths = {p for p, _d in iter_leaf_settings(DEFAULTS)}
     for path, default in iter_leaf_settings(DEFAULTS):
-        if not is_exportable(path):
+        if path.startswith(HOTKEY_PREFIX):
+            # 默认热键条目：预设提供则应用，缺失按默认补齐（保留既有兼容行为）
+            if path in result.values:
+                _set_path(new_data, path, copy.deepcopy(result.values[path]))
+                applied += 1
+            else:
+                _set_path(new_data, path, copy.deepcopy(default))
+                defaults_filled += 1
             continue
+        if path not in PRESET_SHAREABLE_PATHS:
+            continue   # 敏感凭据/设备专属/个人数据/内部状态：保持本机当前值
         if path in result.values:
             _set_path(new_data, path, copy.deepcopy(result.values[path]))
             applied += 1
         else:
             _set_path(new_data, path, copy.deepcopy(default))
             defaults_filled += 1
-    # 保留设备专属路径键（launcher 若被适配通过则采用适配后的值）
-    if "launcher" in result.values:
-        new_data["launcher"] = copy.deepcopy(result.values["launcher"])
     # T01_HOTKEY_IMPORT: 应用自定义（不在 DEFAULTS 叶子中）的扁平热键项，例如 my.app.exe
-    default_leaf_paths = {p for p, _d in iter_leaf_settings(DEFAULTS)}
     for path, value in result.values.items():
         if path.startswith(HOTKEY_PREFIX) and path not in default_leaf_paths:
             _set_path(new_data, path, copy.deepcopy(value))
@@ -662,11 +829,19 @@ def apply_preset(cfg_obj, result: ImportResult, backup_dir: Path | None = None) 
     preset_meta["last_import_at"] = ts
     preset_meta["source_version"] = result.source_version
     preset_meta["unknown"] = copy.deepcopy(result.unknown or {})
-    cfg_obj.replace_data(new_data, backup=False)  # apply_preset 已写备份，避免重复备份
+    cfg_obj.replace_data(new_data, backup=False)  # apply_preset 已写并校验备份，避免重复备份
     report = {
         "applied": applied,
         "defaults_filled": defaults_filled,
         "unknown": len([k for k in result.unknown if not k.startswith("__")]),
+        "ignored": result.ignored_total() if hasattr(result, "ignored_total") else 0,
+        "ignored_api_keys": int(getattr(result, "ignored_api_keys", 0)),
+        "ignored_sensitive_other": int(getattr(result, "ignored_sensitive_other", 0)),
+        "ignored_device": int(getattr(result, "ignored_device", 0)),
+        "ignored_business": int(getattr(result, "ignored_business", 0)),
+        "ignored_internal": int(getattr(result, "ignored_internal", 0)),
+        "ignored_other": int(getattr(result, "ignored_other", 0)),
+        "ignored_unknown": int(getattr(result, "ignored_unknown", 0)),
         "warnings": list(result.warnings),
         "backup": str(backup_path),
         "source_version": result.source_version,

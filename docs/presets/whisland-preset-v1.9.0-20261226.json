@@ -1,19 +1,24 @@
 {
   "format": "whisland-settings-preset",
   "format_version": 1,
-  "app_version": "1.9.0",
-  "exported_at": "2026-12-26 20:08:32",
-  "notes": "灵动小鲸设置预设：包含跨设备可用的设置项，缺失项导入时按默认值补齐；设备专属路径与系统内部状态不会导出。预设中的 API Key 为明文，请勿公开分享。",
+  "app_version": "1.9.2",
+  "exported_at": "2026-12-27 20:00:41",
+  "notes": "灵动小鲸设置预设：仅包含可安全分享的设置项，缺失项导入时按默认值补齐；不包含任何密钥凭据、设备专属路径、个人数据及系统内部状态。",
   "device_independent": true,
   "excluded_device_fields": [
     "brightness.twinkle",
     "clash.app",
     "clash.config_dir",
+    "clash.proxy_port",
     "launcher",
+    "learn.ankiconnect_url",
+    "live.audio.device",
+    "live.models_dir",
     "media.playlist_dir",
     "notify.open.mail",
     "notify.open.qq",
     "notify.open.wechat",
+    "translate.import_from",
     "translate.live_app"
   ],
   "items": {
@@ -21,7 +26,7 @@
       "name": "island.theme",
       "value": "black",
       "type": "string",
-      "default": "auto",
+      "default": "black",
       "category": "user",
       "description": "界面主题"
     },
@@ -109,12 +114,7 @@
       "name": "island.ball_mounted",
       "value": [],
       "type": "array",
-      "default": [
-        "clock",
-        "weather",
-        "date",
-        "music"
-      ],
+      "default": [],
       "category": "user",
       "description": "已挂载为灵动球的功能"
     },
@@ -122,12 +122,7 @@
       "name": "island.ball_available",
       "value": [],
       "type": "array",
-      "default": [
-        "clock",
-        "weather",
-        "date",
-        "music"
-      ],
+      "default": [],
       "category": "user",
       "description": ""
     },
@@ -151,7 +146,7 @@
       "name": "island.clock_center",
       "value": true,
       "type": "boolean",
-      "default": false,
+      "default": true,
       "category": "user",
       "description": "灵动岛时钟居中"
     },
@@ -159,7 +154,7 @@
       "name": "island.clock_ball_style",
       "value": "pointer_sec",
       "type": "string",
-      "default": "digits",
+      "default": "pointer_sec",
       "category": "user",
       "description": ""
     },
@@ -167,7 +162,7 @@
       "name": "island.clock_ampm",
       "value": true,
       "type": "boolean",
-      "default": false,
+      "default": true,
       "category": "user",
       "description": "12 小时制 AM/PM"
     },
@@ -179,7 +174,8 @@
       ],
       "type": "array",
       "default": [
-        "temp"
+        "temp",
+        "wind"
       ],
       "category": "user",
       "description": "天气挂载可选显示项"
@@ -220,7 +216,7 @@
       "name": "island.style",
       "value": "float",
       "type": "string",
-      "default": "snap",
+      "default": "float",
       "category": "user",
       "description": "灵动岛样式：吸附 / 悬浮 / 极简细边"
     },
@@ -228,7 +224,7 @@
       "name": "island.center_locked",
       "value": true,
       "type": "boolean",
-      "default": false,
+      "default": true,
       "category": "user",
       "description": ""
     },
@@ -236,7 +232,7 @@
       "name": "island.corner_radius",
       "value": 50.09,
       "type": "number",
-      "default": 30.0,
+      "default": 50.09,
       "category": "user",
       "description": "灵动岛圆角上限"
     },
@@ -244,7 +240,7 @@
       "name": "island.expand_width",
       "value": 1060,
       "type": "number",
-      "default": 660.0,
+      "default": 1060,
       "category": "user",
       "description": "展开宽度（px）"
     },
@@ -276,7 +272,7 @@
       "name": "dev.pet_border",
       "value": false,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "category": "advanced",
       "description": ""
     },
@@ -284,7 +280,7 @@
       "name": "settings.remember_pos",
       "value": true,
       "type": "boolean",
-      "default": false,
+      "default": true,
       "category": "user",
       "description": ""
     },
@@ -292,7 +288,7 @@
       "name": "home.show_media",
       "value": false,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "category": "user",
       "description": "主页显示播放卡片"
     },
@@ -300,7 +296,7 @@
       "name": "home.show_actions",
       "value": false,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "category": "user",
       "description": "主页显示快捷操作"
     },
@@ -316,7 +312,7 @@
       "name": "home.show_launcher",
       "value": false,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "category": "user",
       "description": "主页显示启动器"
     },
@@ -324,7 +320,7 @@
       "name": "home.show_ask",
       "value": false,
       "type": "boolean",
-      "default": true,
+      "default": false,
       "category": "user",
       "description": "主页显示问问小鲸"
     },
@@ -332,7 +328,7 @@
       "name": "ui.card_glass_enabled",
       "value": 0.0,
       "type": "number",
-      "default": true,
+      "default": 0.0,
       "category": "user",
       "description": ""
     },
@@ -340,7 +336,7 @@
       "name": "ui.card_squircle_n",
       "value": 2.729,
       "type": "number",
-      "default": 3.5,
+      "default": 2.729,
       "category": "user",
       "description": ""
     },
@@ -348,7 +344,7 @@
       "name": "ui.card_radius_large",
       "value": 29.869,
       "type": "number",
-      "default": 56.0,
+      "default": 29.869,
       "category": "user",
       "description": ""
     },
@@ -356,7 +352,7 @@
       "name": "ui.card_radius_small",
       "value": 88.0,
       "type": "number",
-      "default": 48.0,
+      "default": 88.0,
       "category": "user",
       "description": ""
     },
@@ -364,7 +360,7 @@
       "name": "ui.card_scrim_top",
       "value": 111.679,
       "type": "number",
-      "default": 236.0,
+      "default": 111.679,
       "category": "user",
       "description": ""
     },
@@ -372,7 +368,7 @@
       "name": "ui.card_scrim_fade",
       "value": 0.951,
       "type": "number",
-      "default": 0.72,
+      "default": 0.951,
       "category": "user",
       "description": ""
     },
@@ -380,7 +376,7 @@
       "name": "ui.card_glow_top",
       "value": 139.599,
       "type": "number",
-      "default": 112.0,
+      "default": 139.599,
       "category": "user",
       "description": ""
     },
@@ -388,7 +384,7 @@
       "name": "ui.card_glow_bottom",
       "value": 57.701,
       "type": "number",
-      "default": 46.0,
+      "default": 57.701,
       "category": "user",
       "description": ""
     },
@@ -396,7 +392,7 @@
       "name": "ui.card_glow_width",
       "value": 0.751,
       "type": "number",
-      "default": 1.1,
+      "default": 0.751,
       "category": "user",
       "description": ""
     },
@@ -404,7 +400,7 @@
       "name": "ui.card_rim_glow_width",
       "value": 0.657,
       "type": "number",
-      "default": 1.6,
+      "default": 0.657,
       "category": "user",
       "description": ""
     },
@@ -412,7 +408,7 @@
       "name": "ui.card_rim_alpha",
       "value": 9.81,
       "type": "number",
-      "default": 30.0,
+      "default": 9.81,
       "category": "user",
       "description": ""
     },
@@ -420,7 +416,7 @@
       "name": "ui.card_glass_boost",
       "value": -0.08,
       "type": "number",
-      "default": 0.0,
+      "default": -0.08,
       "category": "user",
       "description": ""
     },
@@ -428,7 +424,7 @@
       "name": "ui.island_edge_width",
       "value": 1.05,
       "type": "number",
-      "default": 1.2,
+      "default": 1.05,
       "category": "user",
       "description": ""
     },
@@ -518,30 +514,6 @@
       "category": "user",
       "description": ""
     },
-    "stocks.watchlist": {
-      "name": "stocks.watchlist",
-      "value": [
-        "sh000001",
-        "sz399001",
-        "sz399006",
-        "hk00700",
-        "usAAPL",
-        "usNVDA",
-        "usQQQ"
-      ],
-      "type": "array",
-      "default": [
-        "sh000001",
-        "sz399001",
-        "sz399006",
-        "hk00700",
-        "usAAPL",
-        "usNVDA",
-        "usQQQ"
-      ],
-      "category": "user",
-      "description": ""
-    },
     "stocks.interval": {
       "name": "stocks.interval",
       "value": 5,
@@ -557,22 +529,6 @@
       "default": 3.0,
       "category": "user",
       "description": "涨跌幅提醒阈值（%）"
-    },
-    "weather.api_key": {
-      "name": "weather.api_key",
-      "value": "",
-      "type": "string",
-      "default": "",
-      "category": "user",
-      "description": "OpenWeather API Key（可选）"
-    },
-    "weather.city": {
-      "name": "weather.city",
-      "value": "上海",
-      "type": "string",
-      "default": "上海",
-      "category": "user",
-      "description": "默认天气城市"
     },
     "weather.units": {
       "name": "weather.units",
@@ -598,43 +554,6 @@
       "category": "user",
       "description": "天气刷新间隔（分钟）"
     },
-    "weather.cities": {
-      "name": "weather.cities",
-      "value": [
-        {
-          "name": "北京",
-          "lat": 39.9075,
-          "lon": 116.3972,
-          "country": "CN"
-        },
-        {
-          "name": "燕郊",
-          "lat": 39.9308,
-          "lon": 116.7922,
-          "country": "CN"
-        }
-      ],
-      "type": "array",
-      "default": [],
-      "category": "user",
-      "description": ""
-    },
-    "clash.proxy_port": {
-      "name": "clash.proxy_port",
-      "value": 7897,
-      "type": "number",
-      "default": 7897,
-      "category": "advanced",
-      "description": ""
-    },
-    "translate.api_key": {
-      "name": "translate.api_key",
-      "value": "",
-      "type": "string",
-      "default": "",
-      "category": "user",
-      "description": "DeepSeek API Key（敏感，请勿公开分享预设）"
-    },
     "translate.base_url": {
       "name": "translate.base_url",
       "value": "https://api.deepseek.com",
@@ -651,30 +570,6 @@
       "category": "user",
       "description": "翻译模型"
     },
-    "translate.import_from": {
-      "name": "translate.import_from",
-      "value": "",
-      "type": "string",
-      "default": "",
-      "category": "user",
-      "description": ""
-    },
-    "apps.restore_hotkey.weixin.exe": {
-      "name": "apps.restore_hotkey.weixin.exe",
-      "value": "Ctrl+Alt+W",
-      "type": "string",
-      "default": "Ctrl+Alt+W",
-      "category": "advanced",
-      "description": ""
-    },
-    "apps.restore_hotkey.wechat.exe": {
-      "name": "apps.restore_hotkey.wechat.exe",
-      "value": "Ctrl+Alt+W",
-      "type": "string",
-      "default": "Ctrl+Alt+W",
-      "category": "advanced",
-      "description": ""
-    },
     "mail.interval_s": {
       "name": "mail.interval_s",
       "value": 120,
@@ -683,35 +578,11 @@
       "category": "advanced",
       "description": ""
     },
-    "mail.imap": {
-      "name": "mail.imap",
-      "value": [],
-      "type": "array",
-      "default": [],
-      "category": "advanced",
-      "description": ""
-    },
-    "live.models_dir": {
-      "name": "live.models_dir",
-      "value": "models",
-      "type": "string",
-      "default": "models",
-      "category": "advanced",
-      "description": ""
-    },
     "live.audio.source": {
       "name": "live.audio.source",
       "value": "loopback",
       "type": "string",
       "default": "loopback",
-      "category": "advanced",
-      "description": ""
-    },
-    "live.audio.device": {
-      "name": "live.audio.device",
-      "value": "",
-      "type": "string",
-      "default": "",
       "category": "advanced",
       "description": ""
     },
@@ -859,22 +730,6 @@
       "category": "advanced",
       "description": ""
     },
-    "learn.deck": {
-      "name": "learn.deck",
-      "value": "日语::生词",
-      "type": "string",
-      "default": "日语::生词",
-      "category": "advanced",
-      "description": "Anki 牌组"
-    },
-    "learn.ankiconnect_url": {
-      "name": "learn.ankiconnect_url",
-      "value": "",
-      "type": "string",
-      "default": "",
-      "category": "advanced",
-      "description": ""
-    },
     "learn.auto_sync": {
       "name": "learn.auto_sync",
       "value": false,
@@ -893,14 +748,6 @@
     },
     "learn.player_title": {
       "name": "learn.player_title",
-      "value": "",
-      "type": "string",
-      "default": "",
-      "category": "advanced",
-      "description": ""
-    },
-    "learn.source": {
-      "name": "learn.source",
       "value": "",
       "type": "string",
       "default": "",
@@ -946,6 +793,22 @@
       "default": "mic",
       "category": "user",
       "description": "录音来源（麦克风 / 系统声音）"
+    },
+    "apps.restore_hotkey.wechat.exe": {
+      "name": "apps.restore_hotkey.wechat.exe",
+      "value": "Ctrl+Alt+W",
+      "type": "string",
+      "default": "Ctrl+Alt+W",
+      "category": "advanced",
+      "description": "托盘「唤醒应用窗口」热键（可执行文件名 -> 快捷键）"
+    },
+    "apps.restore_hotkey.weixin.exe": {
+      "name": "apps.restore_hotkey.weixin.exe",
+      "value": "Ctrl+Alt+W",
+      "type": "string",
+      "default": "Ctrl+Alt+W",
+      "category": "advanced",
+      "description": "托盘「唤醒应用窗口」热键（可执行文件名 -> 快捷键）"
     }
   }
 }

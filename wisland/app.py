@@ -1486,10 +1486,33 @@ def main():
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, p)
         except Exception as exc:  # noqa: BLE001
-            ctx.preset_status = (False, f"导出失败：{exc}")
+            ctx.preset_status = (False, f"导出失败：{_safe_error_text(str(exc), 60)}")
             return ctx.preset_status
-        ctx.preset_status = (True, f"导出成功：已写入 {len(data['items'])} 项设置 → {p}")
+        ctx.preset_status = (True, f"导出成功：已导出 {len(data['items'])} 项设置")
         return ctx.preset_status
+
+    def _restore_import_snapshot(prev_data: dict, prev_previews: dict):
+        """T10: 导入后运行态/界面同步失败时，完整恢复导入前的内存配置、磁盘配置、运行态与设置界面。"""
+        try:
+            cfg.data = copy.deepcopy(prev_data)
+            cfg._previews = copy.deepcopy(prev_previews)
+            cfg.load_error = ""
+            cfg.load_error_kind = ""
+            cfg._write_json_atomic(cfg._persisted_snapshot())
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return False, str(exc)
+        rt_ok = True
+        try:
+            _apply_runtime_from_cfg()
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            rt_ok = False
+        try:
+            _restore_panel_best_effort(settings_panel)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        return rt_ok, ""
 
     def import_settings_preset(path: str):
         from pathlib import Path as _Path
@@ -1503,37 +1526,47 @@ def main():
             p = _Path(path)
             text = p.read_text(encoding="utf-8-sig")
         except Exception as exc:  # noqa: BLE001
-            ctx.preset_status = (False, f"导入失败：无法读取预设文件（{exc}）")
+            ctx.preset_status = (False, f"导入失败：无法读取预设文件（{_safe_error_text(str(exc), 40)}）")
             return ctx.preset_status
         result, _raw = parse_preset_text(text)
         if not result.ok:
-            errs = result.errors
+            errs = [_safe_error_text(e, 80) for e in result.errors]
             msg = "导入失败：" + "；".join(errs[:4])
             if len(errs) > 4:
                 msg += f"（另有 {len(errs) - 4} 项错误）"
             ctx.preset_status = (False, msg)
             return ctx.preset_status
+        prev_data = copy.deepcopy(cfg.data)
+        prev_previews = copy.deepcopy(cfg._previews)
         try:
-            report, backup_path = apply_preset(cfg, result, DATA_DIR / "config_backups")
+            report, _backup_path = apply_preset(cfg, result, DATA_DIR / "config_backups")
         except Exception as exc:  # noqa: BLE001
-            ctx.preset_status = (False, f"导入失败：写入配置时出错，现有配置未被破坏（{exc}）")
+            ctx.preset_status = (False, f"导入失败：{_safe_error_text(str(exc), 80)}；现有配置未被破坏")
             return ctx.preset_status
         runtime_ok = apply_preset_runtime()
         if not runtime_ok:
-            ctx.preset_status = (False, "导入已写入配置文件，但应用运行态/设置界面失败，请查看提示后重试「重载配置」")
+            # T10: 运行态/设置界面同步失败 → 完整回滚到导入前（磁盘/内存/运行态/界面/本机凭据）
+            rb_ok, rb_msg = _restore_import_snapshot(prev_data, prev_previews)
+            if rb_ok:
+                msg = "导入失败：运行态或设置界面同步失败，已恢复导入前配置"
+            else:
+                msg = "导入失败：运行态或设置界面同步失败，恢复导入前配置时出现异常，请重试「重载配置」"
+            if rb_msg:
+                msg += f"（{_safe_error_text(rb_msg, 40)}）"
+            ctx.preset_status = (False, msg)
             try:
                 rebuild_settings_panel()
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
             return ctx.preset_status
-        lines = [f"导入成功：已应用预设（{report['applied']} 项，缺失项按默认值补齐 {report['defaults_filled']} 项）"]
+        lines = [f"导入成功：已应用 {report['applied']} 项设置，已忽略 {report.get('ignored', 0)} 项"
+                 f"（缺省补齐 {report['defaults_filled']} 项）"]
         if report["unknown"]:
             lines.append(f"未知配置项 {report['unknown']} 个已保留记录（preset_import.unknown）")
         for w in report["warnings"][:3]:
             lines.append("· " + w)
         if len(report["warnings"]) > 3:
             lines.append(f"· 另有 {len(report['warnings']) - 3} 条提示")
-        lines.append(f"原配置已备份：{backup_path}")
         ctx.preset_status = (True, "\n".join(lines))
         try:
             rebuild_settings_panel()
