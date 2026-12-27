@@ -2674,6 +2674,23 @@ class SettingsPanel(QtWidgets.QWidget):
         self._anchor_widgets["music_source"] = box
         return box
 
+    def _cancel_page_sort_state(self):
+        """T12-FIX(P2-01): 离开功能中心/切换分类时安全退出排序态并取消拖动捕获。"""
+        pl = getattr(self, "page_list", None)
+        if pl is not None:
+            try:
+                pl.cancel_drag()
+                pl.set_sorting(False)
+            except Exception:  # noqa: BLE001
+                pass
+        self._page_sorting = False
+        btn = getattr(self, "sort_btn", None)
+        if btn is not None:
+            try:
+                btn.set_text("排序")
+            except Exception:  # noqa: BLE001
+                pass
+
     def _toggle_page_sort(self):
         self._page_sorting = not getattr(self, "_page_sorting", False)
         on = self._page_sorting
@@ -4571,6 +4588,8 @@ class SettingsPanel(QtWidgets.QWidget):
         target, resolved_anchor, show_back = self.resolve_route(route)
         if target is None:
             return False
+        if getattr(self, "_page_sorting", False) and str(target).split(":", 1)[0] != "pages":
+            self._cancel_page_sort_state()
         if anchor is None:
             anchor = resolved_anchor
         self._save_current_scroll()
@@ -4631,6 +4650,8 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _go_root(self):
         route = getattr(self, "_route", None)
+        if getattr(self, "_page_sorting", False):
+            self._cancel_page_sort_state()
         if route and ":" in route:
             parent = route.split(":", 1)[0]
             return self.open_route(parent, direction=-1)
