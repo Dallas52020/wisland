@@ -6,6 +6,7 @@
 AppId={{AC875173-B628-420D-9BD5-CE4CA81AF3F9}
 AppName=灵动小鲸
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 AppPublisher=灵动小鲸
 AppPublisherURL=https://github.com/Dallas52020/wisland
 DefaultDirName={localappdata}\Programs\Wisland
