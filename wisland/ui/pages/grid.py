@@ -179,7 +179,7 @@ class GridPage(Page):
                     self._pos[t.tid] = [c, r]
         if ver < 2:
             cfg.set("workbench.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
-            cfg.set("workbench.layout_ver", 2)
+            cfg.set("workbench.layout_ver", 2, save=not bool(getattr(cfg, "load_error", "")))
         self._apply_geometry()
         self._update_height()
 

@@ -192,7 +192,7 @@ class ControlsPage(Page):
                         pass
         if ver < 3:
             cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
-            cfg.set("controls.layout_ver", 3)
+            cfg.set("controls.layout_ver", 3, save=not bool(getattr(cfg, "load_error", "")))
 
     def _save_layout(self):
         cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()})

@@ -533,6 +533,11 @@ class PetWidget(QtWidgets.QWidget):
     def hideEvent(self, e):
         self._t.stop()
 
+    @staticmethod
+    def border_visible() -> bool:
+        """T07_DEV_UNIFIED: 形象调试边框仅当开发者模式开启且偏好开启时绘制。"""
+        return bool(cfg.get("dev.enabled", False) and cfg.get("dev.pet_border", True))
+
     def paintEvent(self, e):
         p = painter(self)
         c = QtCore.QRectF(self.rect()).center()
@@ -540,8 +545,8 @@ class PetWidget(QtWidgets.QWidget):
         look = QtCore.QPointF(QtGui.QCursor.pos()) - gc
         near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(QtGui.QCursor.pos()))
         self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0, look, near)
-        # PET_BORDER: 标出形象实际占用的矩形空间（开发者设置可开关）
-        if cfg.get("dev.pet_border", True):
+        # PET_BORDER: 标出形象实际占用的矩形空间（仅开发者模式开启时生效；偏好保留不丢失）
+        if self.border_visible():
             pen = QtGui.QPen(QtGui.QColor(79, 140, 255, 190), 1.2)
             pen.setStyle(Qt.PenStyle.DashLine)
             p.setPen(pen)

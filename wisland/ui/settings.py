@@ -72,6 +72,12 @@ LEGACY_ROUTE_MAP = {
     "mount": ("ball", None),
     "behavior:ball": ("ball", None),
     "behavior/ball": ("ball", None),
+    # T07_DEV_ROUTES: 旧开发者专属路由别名统一回落（开发者模式关闭时由 resolve_route 回落系统）
+    "developer": ("dev", None),
+    "developer:test": ("dev", None),
+    "developer:debug": ("dev", None),
+    "dev:debug": ("dev", None),
+    "dev:grid": ("dev", None),
     # T03: island/card/page 深链接 → 外观页自动展开「高级外观」并定位对应参数组
     "island": ("appearance", "adv:island"),
     "card": ("appearance", "adv:card"),
@@ -620,6 +626,7 @@ class PageSortList(QtWidgets.QWidget):
         self._press_gp = QtCore.QPoint()
         self._drag_off = 0
         self._dragging = False
+        self._drag_orig_order = None
         self.toggle_cb = None
         self.setFixedHeight(max(0, len(entries) * self.PITCH - 4))
         for key, title, on in entries:
@@ -681,16 +688,35 @@ class PageSortList(QtWidgets.QWidget):
     def set_sorting(self, on: bool):
         self._sorting = bool(on)
         if not on:
-            self._dragging = False
-            self._drag_row = None
+            self.cancel_drag()
             self._place_all(False)
         for r in self.rows:
             r.set_sorting(self._sorting)
+
+    def cancel_drag(self):
+        """T07_RELOAD_PREP: 取消正在进行的排序拖动并恢复拖动前顺序（不发出 order_changed、不写盘）。"""
+        row = self._drag_row
+        self._dragging = False
+        self._drag_row = None
+        if row is not None:
+            row.dragging = False
+            try:
+                row.setCursor(QtCore.Qt.CursorShape.OpenHandCursor if self._sorting
+                              else QtCore.Qt.CursorShape.ArrowCursor)
+                row.releaseMouse()
+            except RuntimeError:
+                pass
+            row.update()
+        if self._drag_orig_order is not None:
+            self._order = list(self._drag_orig_order)
+        self._drag_orig_order = None
+        self._place_all(False)
 
     def _on_press(self, row: PageSortRow, gp: QtCore.QPoint):
         if not self._sorting:
             return
         self._drag_row = row
+        self._drag_orig_order = list(self._order)
         self._press_gp = gp
         local = self.mapFromGlobal(gp)
         self._drag_off = local.y() - row.y()
@@ -735,9 +761,11 @@ class PageSortList(QtWidgets.QWidget):
             self._animate_row(row, QtCore.QPoint(0, self._slot_y(idx)), 130)
             self._dragging = False
             self._drag_row = None
+            self._drag_orig_order = None
             self.order_changed.emit([r.key for r in self._order])
         else:
             self._drag_row = None
+            self._drag_orig_order = None
 
 
 class _BallDragHandle(QtWidgets.QWidget, Themed):
@@ -1077,10 +1105,20 @@ class BallMountList(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
 
+    def _release_row_mouse(self, row):
+        if row is None:
+            return
+        try:
+            row.handle.releaseMouse()
+            row.releaseMouse()
+        except RuntimeError:
+            pass
+
     def _cancel_drag(self):
         """T06_DRAG_CANCEL: Esc 或中断时恢复拖动前顺序，不发出 order_changed、不写盘。"""
         row = self._drag_row
         self._release_grab()
+        self._release_row_mouse(row)
         if row is not None:
             row.set_dragging(False)
         if self._drag_orig_order is not None:
@@ -1095,6 +1133,7 @@ class BallMountList(QtWidgets.QWidget):
     def _finish_drag(self):
         row = self._drag_row
         self._release_grab()
+        self._release_row_mouse(row)
         if row is None:
             return None
         row.set_dragging(False)
@@ -1115,6 +1154,7 @@ class BallMountList(QtWidgets.QWidget):
             return
         if not self._dragging:
             self._release_grab()
+            self._release_row_mouse(row)
             self._drag_row = None
             self._drag_orig_order = None
             self._indicator.hide()
@@ -1809,6 +1849,28 @@ class CollapseSection(QtWidgets.QWidget, Themed):
     def reset_collapsed(self):
         self.set_expanded(False, animate=False)
 
+    def finish_animation(self):
+        """T07_RELOAD_PREP: 立即完成当前折叠/展开动画（保留目标展开状态，不改变已展开/收起结果）。"""
+        if self._pos_anim is None and self._op_anim is None and self._arrow_anim is None:
+            return
+        self._stop_anims()
+        on = bool(self.expanded)
+        body = self.body
+        if on:
+            body.setEnabled(True)
+            body.setVisible(True)
+            body.setMaximumHeight(16777215)
+            self._eff.setOpacity(1.0)
+            self._set_arrow(90.0)
+        else:
+            self._drop_focus_from_body()
+            body.setMaximumHeight(0)
+            body.setVisible(False)
+            body.setEnabled(False)
+            self._eff.setOpacity(0.0)
+            self._set_arrow(0.0)
+        self._notify_layout()
+
 
 class Toggle(QtWidgets.QWidget, Themed):
     """一行开关：左侧文字，右侧拨钮。
@@ -2075,9 +2137,9 @@ class SettingsPanel(QtWidgets.QWidget):
         header = hbox((drag, 1), close, spacing=6)
         header.setContentsMargins(0, 0, 0, 0)
 
-        self.bridge_label = Label("● Harness 未连接", 12, level=3)
-        self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
-        self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
+        # T07_HARNESS_DEV: Harness 连接状态仅属于开发调试信息，移至开发者页调试信息区域；
+        # 普通设置面板顶部不再占用状态行，回收原垂直空间。
+        self._bridge_online = bool(self.cb.get("get_bridge_online", lambda: False)())
 
         # ---- 左侧常驻导航栏（来自单一分类注册表 CATEGORIES；开发者行按条件显示）----
         root_lay = vbox(spacing=4, margins=(0, 2, 4, 10))
@@ -2137,7 +2199,7 @@ class SettingsPanel(QtWidgets.QWidget):
         body_lay.setSpacing(14)
         body_lay.addWidget(self.sidebar)
         body_lay.addWidget(self.stack, 1)
-        self.setLayout(vbox(header, self.bridge_label, 4, (body, 1),
+        self.setLayout(vbox(header, (body, 1),
                             spacing=5, margins=(16, 14, 16, 14)))
         self.stack.setCurrentIndex(0)
 
@@ -2841,21 +2903,38 @@ class SettingsPanel(QtWidgets.QWidget):
                 pass
 
     def sync_ball_ui(self):
-        """T05_BALL_SYNC: 按当前配置同步灵动球页控件与列表（不触发任何回调）。"""
+        """T05_BALL_SYNC + T07_SYNC: 按当前配置同步灵动球页控件、列表与时钟/天气显示参数（不触发任何回调）。"""
         self._ball_sync_seq = getattr(self, "_ball_sync_seq", 0) + 1
-        try:
-            tg = getattr(self, "ball_toggle", None)
-            if tg is not None:
-                tg.set_on(bool(self.cb.get("get_ball_enabled", lambda: True)()), animate=False)
-            seg = getattr(self, "mount_loop_seg", None)
-            if seg is not None:
-                idx = 1 if self.cb.get("get_ball_loop", lambda: False)() else 0
-                if getattr(seg, "index", None) != idx:
-                    seg.set_index(idx, emit=False)
-            self._update_ball_toggle_hint()
-            self._refresh_ball_ui()
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
+        tg = getattr(self, "ball_toggle", None)
+        if tg is not None:
+            tg.set_on(bool(self.cb.get("get_ball_enabled", lambda: True)()), animate=False)
+        seg = getattr(self, "mount_loop_seg", None)
+        if seg is not None:
+            idx = 1 if self.cb.get("get_ball_loop", lambda: False)() else 0
+            if getattr(seg, "index", None) != idx:
+                seg.set_index(idx, emit=False)
+        for attr, getter, default in (("mount_clock_seconds", "get_clock_seconds", True),
+                                      ("mount_clock_center", "get_clock_center", False),
+                                      ("mount_clock_ampm", "get_clock_ampm", False)):
+            t = getattr(self, attr, None)
+            if t is not None:
+                t.set_on(bool(self.cb.get(getter, lambda d=default: d)()), animate=False)
+        picker = getattr(self, "mount_clock_ball", None)
+        if picker is not None:
+            cur = str(self.cb.get("get_clock_ball", lambda: "digits")() or "digits")
+            if getattr(picker, "current", None) != cur:
+                picker.current = cur
+                picker.update()
+        witems = self.cb.get("get_weather_items", lambda: [])() or []
+        for key, t in (getattr(self, "weather_item_toggles", {}) or {}).items():
+            t.set_on(bool(key in witems), animate=False)
+        wseg = getattr(self, "weather_ball_seg", None)
+        if wseg is not None:
+            idx = 1 if str(self.cb.get("get_weather_ball", lambda: "temp")() or "temp") == "wind" else 0
+            if getattr(wseg, "index", None) != idx:
+                wseg.set_index(idx, emit=False)
+        self._update_ball_toggle_hint()
+        self._refresh_ball_ui()
 
     def _reset_ball_fold_on_reopen(self):
         """T06_BALL_FOLD_RESET: 重新打开设置面板时时钟/天气显示设置恢复默认折叠；同会话切换分类保留。"""
@@ -3252,6 +3331,86 @@ class SettingsPanel(QtWidgets.QWidget):
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _clear_dev_focus(self):
+        """T07_DEV_FOCUS: 清除隐藏开发者分类及其内部控件持有的焦点。"""
+        try:
+            app = QtWidgets.QApplication.instance()
+            fw = app.focusWidget() if app is not None else None
+            if fw is None:
+                return
+            dev_row = self.category_rows.get(DEV_CATEGORY_ID)
+            dev_page = getattr(self, "detail_pages", {}).get(DEV_CATEGORY_ID)
+            inside = False
+            if dev_row is not None and (fw is dev_row or dev_row.isAncestorOf(fw)):
+                inside = True
+            if dev_page is not None and (fw is dev_page or dev_page.isAncestorOf(fw)):
+                inside = True
+            if inside:
+                fw.clearFocus()
+                try:
+                    self.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    def apply_dev_mode_state(self):
+        """T07_DEV_UNIFIED: 按 dev.enabled 统一切换开发者分类可见性、焦点、开发者页回落与调试控件状态。"""
+        dev_on = self._dev_visible()
+        self._apply_dev_visibility()
+        tg = getattr(self, "t_dev", None)
+        if tg is not None:
+            try:
+                tg.set_on(bool(dev_on), animate=False)
+            except Exception:  # noqa: BLE001
+                pass
+        if not dev_on:
+            r = str(getattr(self, "_route", None) or "")
+            if r == DEV_CATEGORY_ID or r.startswith(DEV_CATEGORY_ID + ":"):
+                try:
+                    self.open_route("system", direction=-1)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            self._clear_dev_focus()
+        self._sync_dev_controls()
+
+    def _sync_dev_controls(self):
+        # T07_SYNC: 开发者控件按当前配置同步（不触发回调/不写盘）
+        def _get(name, default):
+            try:
+                cb = self.cb.get(name)
+                return cb() if callable(cb) else default
+            except Exception:  # noqa: BLE001
+                return default
+        for attr, getter, default in (("t_grid", "get_grid_on", False),
+                                      ("t_pet_border", "get_pet_border", True),
+                                      ("t_dev", "get_dev_enabled", False),
+                                      ("t_remember", "get_remember_pos", False)):
+            t = getattr(self, attr, None)
+            if t is not None:
+                try:
+                    t.set_on(bool(_get(getter, default)), animate=False)
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+        sp = getattr(self, "grid_spin", None)
+        if sp is not None:
+            try:
+                v = int(_get("get_grid_step", 20))
+                if sp.value() != v:
+                    old = sp.blockSignals(True)
+                    sp.setValue(v)
+                    sp.blockSignals(old)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        try:
+            self._refresh_dev_info()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.set_bridge_status(bool(_get("get_bridge_online", False)))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _on_remember_pos(self, on: bool):
         try:
             self.cb["remember_pos"](bool(on))
@@ -3275,14 +3434,17 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _on_dev_toggle(self, on: bool):
         try:
-            self.cb["dev_enabled"](bool(on))
-        except Exception:  # noqa: BLE001
-            pass
-        self._apply_dev_visibility()
-        if not bool(on):
-            r = getattr(self, "_route", None) or ""
-            if r == DEV_CATEGORY_ID or r.startswith(DEV_CATEGORY_ID + ":"):
-                self.open_route("system", direction=-1)
+            cb = self.cb.get("dev_enabled")
+            if callable(cb):
+                cb(bool(on))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            try:
+                self.t_dev.set_on(bool(self.cb.get("get_dev_enabled", lambda: False)()), animate=False)
+            except Exception:  # noqa: BLE001
+                pass
+        self.apply_dev_mode_state()
 
     def _page_version(self):
         """VERSION_PAGE: 版本信息 + 各版本号更新内容（向下滚动查看）。"""
@@ -3755,6 +3917,9 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _page_dev(self):
         self.dev_info = Label("—", 11, level=2, wrap=True)
+        self.dev_bridge_label = Label("● Harness 未连接", 12, level=3)
+        self.dev_bridge_label.set_color(QtGui.QColor("#8a8a8a"))
+        self.set_bridge_status(bool(self.cb.get("get_bridge_online", lambda: False)()))
         self.dev_timer = QtCore.QTimer(self)
         self.dev_timer.setInterval(1000)
         self.dev_timer.timeout.connect(self._refresh_dev_info)
@@ -3768,7 +3933,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self.t_grid.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
                                   QtWidgets.QSizePolicy.Policy.Fixed)
         self.t_pet_border = Toggle("形象占位边框", bool(self.cb.get("get_pet_border", lambda: True)()))
-        self.t_pet_border.changed.connect(lambda on: self.cb.get("pet_border", lambda _: None)(bool(on)))
+        self.t_pet_border.changed.connect(self._on_pet_border_toggle)
         self.t_pet_border.setFixedHeight(28)
         self.t_pet_border.setMinimumWidth(0)
         self.t_pet_border.setMaximumWidth(16777215)
@@ -3783,7 +3948,7 @@ class SettingsPanel(QtWidgets.QWidget):
             "QSpinBox{background:rgba(128,128,128,28);color:" + col +
             ";border:1px solid rgba(128,128,128,60);border-radius:6px;padding:2px 6px;min-width:64px;}" +
             "QSpinBox::up-button,QSpinBox::down-button{width:14px;}")
-        self.grid_spin.valueChanged.connect(self.cb["grid_step"])
+        self.grid_spin.valueChanged.connect(self._on_grid_step_changed)
         b_log = PillButton("查看日志", height=28)
         b_log.clicked.connect(self.cb["open_log"])
         b_edit = PillButton("编辑配置", height=28)
@@ -3799,6 +3964,7 @@ class SettingsPanel(QtWidgets.QWidget):
         # T02_PLACEHOLDER_REMOVED: 控件测试样张占位页已移除（旧路由 dev:test/test 回落开发者页或系统）
         return self._wrap(
             Label("调试信息", 12, level=2), self.dev_info,
+            Label("Harness 连接状态", 12, level=2), self.dev_bridge_label,
             Label("引导与测试（仅内测 / 开发验证）", 12, level=2),
             _Para("以下功能仅用于内测、测试或开发验证，普通用户无需操作。", 11.5, 3),
             self.onboarding_state,
@@ -3856,9 +4022,33 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _on_grid_toggle(self, on: bool):
         try:
-            self.cb["grid_on"](bool(on))
-        except Exception:  # noqa: BLE001
-            pass
+            cb = self.cb.get("grid_on")
+            if callable(cb):
+                cb(bool(on))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            self._sync_dev_controls()
+
+    def _on_pet_border_toggle(self, on: bool):
+        try:
+            cb = self.cb.get("pet_border")
+            if callable(cb):
+                cb(bool(on))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            self._sync_dev_controls()
+
+    def _on_grid_step_changed(self, v: int):
+        try:
+            cb = self.cb.get("grid_step")
+            if callable(cb):
+                cb(int(v))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            self._sync_dev_controls()
 
     # ---------- 两级导航 + Apple 式滑入（内置动画，可打断） ----------
     def _slide_to(self, index: int, direction: int, done=None):
@@ -3955,6 +4145,10 @@ class SettingsPanel(QtWidgets.QWidget):
             if self._dev_visible():
                 return "dev", None, False
             return "system", None, False
+        if key.startswith("dev:") and key not in ALL_PAGE_IDS:
+            return ("dev", None, False) if self._dev_visible() else ("system", None, False)
+        if key.startswith("developer:"):
+            return ("dev", None, False) if self._dev_visible() else ("system", None, False)
         target, anchor = key, None
         if key in LEGACY_ROUTE_MAP:
             target, anchor = LEGACY_ROUTE_MAP[key]
@@ -4132,12 +4326,331 @@ class SettingsPanel(QtWidgets.QWidget):
         self._slide_to(0, -1)
 
     def set_bridge_status(self, online: bool):
+        """T07_HARNESS_DEV: 仅更新开发者页调试信息区的 Harness 状态（普通面板不再显示）。"""
+        self._bridge_online = bool(online)
+        lbl = getattr(self, "dev_bridge_label", None)
+        if lbl is None:
+            return
         if online:
-            self.bridge_label.setText("● Harness 已连接")
-            self.bridge_label.set_color(QtGui.QColor("#55c98a"))
+            lbl.setText("● Harness 已连接")
+            lbl.set_color(QtGui.QColor("#55c98a"))
         else:
-            self.bridge_label.setText("● Harness 未连接")
-            self.bridge_label.set_color(QtGui.QColor("#8a8a8a"))
+            lbl.setText("● Harness 未连接")
+            lbl.set_color(QtGui.QColor("#8a8a8a"))
+
+    # ---------- T07 配置重载与界面同步 ----------
+    def _sync_card_glass_controls(self):
+        fx = getattr(self, "card_fx_wrap", None)
+        tg = getattr(self, "card_glass_toggle", None)
+        old = getattr(self, "_card_fx_anim", None)
+        if old is not None:
+            try:
+                old.stop()
+            except RuntimeError:
+                pass
+            self._card_fx_anim = None
+        if tg is None:
+            return
+        try:
+            on = float(self.cb.get("get_ui_param", lambda k, d: d)("card_glass_enabled", 1.0)) >= 0.5
+        except Exception:  # noqa: BLE001
+            on = True
+        tg.set_on(bool(on), animate=False)
+        if fx is not None:
+            eff = getattr(self, "_card_fx_eff", None)
+            if eff is None:
+                eff = QtWidgets.QGraphicsOpacityEffect(fx)
+                self._card_fx_eff = eff
+                fx.setGraphicsEffect(eff)
+            if on:
+                fx.show()
+                fx.setMaximumHeight(16777215)
+                eff.setOpacity(1.0)
+            else:
+                fx.hide()
+                fx.setMaximumHeight(0)
+                eff.setOpacity(0.0)
+
+    def prepare_for_reload(self):
+        """T07_LOAD_PREP: 配置重载/同步前安全取消未提交交互（不改报告草稿等非配置输入）。"""
+        was = getattr(self, "_syncing", False)
+        try:
+            for s in self.findChildren(Slider):
+                try:
+                    s.cancel_drag()
+                except RuntimeError:
+                    pass
+            cb = self.cb.get("discard_previews")
+            if callable(cb):
+                try:
+                    cb()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            self._preview_active = False
+            try:
+                self._refresh_preview_controls()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            lst = getattr(self, "ball_mount_list", None)
+            if lst is not None:
+                try:
+                    lst._cancel_drag()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            pl = getattr(self, "page_list", None)
+            if pl is not None:
+                try:
+                    pl.cancel_drag()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            if getattr(self, "_page_sorting", False):
+                try:
+                    if pl is not None:
+                        pl.set_sorting(False)
+                    self._page_sorting = False
+                    btn = getattr(self, "sort_btn", None)
+                    if btn is not None:
+                        btn.set_text("排序")
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            for sec in self.findChildren(CollapseSection):
+                try:
+                    sec.finish_animation()
+                except RuntimeError:
+                    pass
+        finally:
+            self._syncing = was
+
+    def _sync_pages_list(self):
+        """T07_SYNC: 功能中心页面列表就地同步顺序/开关（页面集合变化时才替换动态列表控件）。"""
+        pl = getattr(self, "page_list", None)
+        if pl is None:
+            return
+        raw = self.cb.get("get_pages", lambda: [])() or []
+        entries = []
+        for item in raw:
+            try:
+                key, title = item[0], item[1]
+            except Exception:  # noqa: BLE001
+                continue
+            try:
+                on = bool(self.cb.get("is_page_on", lambda k: False)(key))
+            except Exception:  # noqa: BLE001
+                on = False
+            entries.append((str(key), str(title), on))
+        cur_keys = [r.key for r in pl.rows]
+        new_keys = [k for k, _, _ in entries]
+        if set(cur_keys) == set(new_keys) and len(cur_keys) == len(new_keys):
+            by = {r.key: r for r in pl.rows}
+            pl._order = [by[k] for k in new_keys]
+            on_map = {k: on for k, _, on in entries}
+            for row in pl.rows:
+                if row.toggle is not None:
+                    row.toggle.set_on(bool(on_map.get(row.key, False)), animate=False)
+            pl._place_all(False)
+            self.page_toggles = pl.toggles()
+        else:
+            new_list = PageSortList(entries)
+            new_list.toggle_cb = lambda k, on: self.cb["page"](k, on)
+            new_list.order_changed.connect(lambda keys: self.cb.get("reorder_pages", lambda k: None)(keys))
+            parent = pl.parentWidget()
+            lay = parent.layout() if parent is not None else None
+            if lay is not None:
+                idx = lay.indexOf(pl)
+                lay.removeWidget(pl)
+                pl.setParent(None)
+                pl.deleteLater()
+                lay.insertWidget(max(0, idx), new_list)
+                self.page_list = new_list
+                self.page_toggles = new_list.toggles()
+        if getattr(self, "_page_sorting", False):
+            self._page_sorting = False
+            try:
+                self.page_list.set_sorting(False)
+                sb = getattr(self, "sort_btn", None)
+                if sb is not None:
+                    sb.set_text("排序")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def sync_from_config(self):
+        """T07_SYNC: 从当前配置原地同步全部设置控件/页面可见性/折叠与滚动（不重建面板、不触发业务回调、不写盘）。
+        保护：同步期间 _syncing=True；所有控件使用不发射信号的 setter；异常向上抛出供 reload 失败回滚。"""
+        if getattr(self, "_syncing", False):
+            return False
+        self._syncing = True
+        try:
+            self.prepare_for_reload()
+            route_before = str(getattr(self, "_route", None) or "")
+            sc_before = self._page_scrolls.get(route_before)
+            scroll_before = int(sc_before.verticalScrollBar().value()) if sc_before is not None else None
+
+            def _get(name, default):
+                try:
+                    cb = self.cb.get(name)
+                    return cb() if callable(cb) else default
+                except Exception:  # noqa: BLE001
+                    return default
+
+            # 1) 外观顶部三项
+            cur = str(_get("get_theme", "auto") or "auto")
+            tp = getattr(self, "theme_picker", None)
+            if tp is not None:
+                tp.current = cur if cur in THEME_ORDER else "auto"
+                tp.update()
+            ss = getattr(self, "style_seg", None)
+            if ss is not None:
+                st = str(_get("get_style", "snap") or "snap")
+                ss.set_index(STYLE_ORDER.index(st) if st in STYLE_ORDER else 0, emit=False)
+            es = getattr(self, "expand_seg", None)
+            if es is not None:
+                em = str(_get("get_expand_mode", "hover") or "hover")
+                es.set_index(EXPAND_ORDER.index(em) if em in EXPAND_ORDER else 0, emit=False)
+            # 2) 高级外观 15 项参数
+            self._refresh_preview_controls()
+            self._sync_card_glass_controls()
+            # 3) 主页五项
+            for key, tg in (getattr(self, "home_toggles", {}) or {}).items():
+                g = self.cb.get("get_home_opt")
+                tg.set_on(bool(g(key)) if callable(g) else True, animate=False)
+            # 4) 功能中心页面显隐/排序/主页常显 + 音乐来源
+            self._sync_pages_list()
+            self._refresh_playlist()
+            # 5) 灵动球：总开关、循环、挂载/候选列表 + 时钟/天气显示参数
+            self.sync_ball_ui()
+            # 6) 行为设置
+            for attr, getter, default in (("t_pt", "get_passthrough", False),
+                                          ("t_cap", "get_capture", True),
+                                          ("t_top", "get_always_on_top", True),
+                                          ("t_center", "get_center", False),
+                                          ("t_auto", "get_autostart", False)):
+                t = getattr(self, attr, None)
+                if t is not None:
+                    t.set_on(bool(_get(getter, default)), animate=False)
+            seg = getattr(self, "station_seg", None)
+            if seg is not None:
+                act = str(_get("get_station_action", "copy") or "copy").lower()
+                seg.set_index(1 if act == "move" else 0, emit=False)
+            # 7) 系统设置（记忆位置 / 开发者模式 / 预设状态）
+            tr = getattr(self, "t_remember", None)
+            if tr is not None:
+                tr.set_on(bool(_get("get_remember_pos", False)), animate=False)
+            pst = self.cb.get("get_preset_status")
+            if callable(pst):
+                val = pst()
+                if isinstance(val, (list, tuple)) and len(val) == 2:
+                    self._set_preset_status(bool(val[0]), str(val[1]))
+            # 8) 开发者模式可见性/焦点/回落 + 调试控件 + Harness 状态
+            self.apply_dev_mode_state()
+            # 9) 路由有效性（开发者关闭或未知路由回落系统）
+            r = str(getattr(self, "_route", None) or "")
+            if r:
+                target, _anchor, _show_back = self.resolve_route(r)
+                if target is None or (target == DEV_CATEGORY_ID and not self._dev_visible()):
+                    self.open_route("system", direction=-1)
+            # 10) 同路由滚动位置保留
+            if scroll_before is not None and str(getattr(self, "_route", None) or "") == route_before:
+                sc_now = self._page_scrolls.get(route_before)
+                if sc_now is not None:
+                    bar = sc_now.verticalScrollBar()
+                    bar.setValue(max(bar.minimum(), min(bar.maximum(), int(scroll_before))))
+            return True
+        finally:
+            self._syncing = False
+
+    def export_panel_state(self) -> dict:
+        """T07_REBUILD_STATE: 记录重建面板需要保留的用户操作状态（不包含配置值）。"""
+        try:
+            route = str(getattr(self, "_route", None) or "")
+            sc = self._page_scrolls.get(route)
+            scroll = int(sc.verticalScrollBar().value()) if sc is not None else 0
+            adv = []
+            for name in ("adv_appearance_section", "adv_island_group", "adv_card_group", "adv_page_group"):
+                sec = getattr(self, name, None)
+                adv.append(bool(sec.expanded) if sec is not None else False)
+            ball = []
+            for name in ("ball_clock_section", "ball_weather_section"):
+                sec = getattr(self, name, None)
+                ball.append(bool(sec.expanded) if sec is not None else False)
+            report = {}
+            if hasattr(self, "report_title") and hasattr(self, "report_desc"):
+                report = {"type": int(getattr(self.report_type, "index", 0)),
+                          "title": str(self.report_title.text()),
+                          "desc": str(self.report_desc.toPlainText()),
+                          "diag": bool(getattr(self.t_report_diag, "on", True)),
+                          "status": str(self.report_status.text()) if hasattr(self, "report_status") else ""}
+            return {"route": route, "scroll": scroll, "scroll_map": dict(self._scroll_positions),
+                    "adv": adv, "ball": ball, "report": report,
+                    "bridge_online": bool(getattr(self, "_bridge_online", False))}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def restore_panel_state(self, state: dict):
+        """T07_REBUILD_STATE: 在新建面板上恢复折叠状态、滚动位置与报告草稿（不写入配置）。"""
+        if not isinstance(state, dict):
+            return
+        try:
+            self._scroll_positions.update(state.get("scroll_map") or {})
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            route = str(state.get("route") or "")
+            scroll = int(state.get("scroll") or 0)
+            if route:
+                self._scroll_positions[route] = scroll
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            adv = state.get("adv") or []
+            secs = (self.adv_appearance_section, self.adv_island_group,
+                    self.adv_card_group, self.adv_page_group)
+            if len(adv) == 4:
+                for sec, on in zip(secs, adv):
+                    sec.set_expanded(bool(on), animate=False)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            ball = state.get("ball") or []
+            secs = (getattr(self, "ball_clock_section", None), getattr(self, "ball_weather_section", None))
+            if len(ball) == 2:
+                for sec, on in zip(secs, ball):
+                    if sec is not None:
+                        sec.set_expanded(bool(on), animate=False)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            rep = state.get("report") or {}
+            if rep:
+                self.report_type.set_index(int(rep.get("type", 0)), emit=False)
+                self.report_title.setText(str(rep.get("title", "")))
+                self.report_desc.setPlainText(str(rep.get("desc", "")))
+                self.t_report_diag.set_on(bool(rep.get("diag", True)), animate=False)
+                if rep.get("status"):
+                    self.report_status.setText(str(rep.get("status")))
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        # 滚动位置：布局稳定后恢复到重建前位置（立即一次 + 事件循环一次）
+        try:
+            route = str(state.get("route") or "")
+            scroll = int(state.get("scroll") or 0)
+            def _apply_scroll(_r=route, _s=scroll):
+                if _r and str(getattr(self, "_route", "") or "") == _r:
+                    sc = self._page_scrolls.get(_r)
+                    if sc is not None:
+                        bar = sc.verticalScrollBar()
+                        bar.setValue(max(bar.minimum(), min(bar.maximum(), _s)))
+            try:
+                if self.layout() is not None:
+                    self.layout().activate()
+                pg = self.stack.currentWidget()
+                if pg is not None:
+                    pg.updateGeometry()
+            except Exception:  # noqa: BLE001
+                pass
+            _apply_scroll()
+            QtCore.QTimer.singleShot(0, _apply_scroll)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------- 音乐文件夹 ----------
     AUDIO_EXTS = (".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".ape")

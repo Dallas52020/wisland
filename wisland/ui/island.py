@@ -496,36 +496,24 @@ class Island(QtWidgets.QWidget):
         """兼容旧入口：开关极简细边样式。"""
         self.set_island_style("strip" if enabled else "snap")
 
-    def set_center_locked(self, on: bool):
-        """居中锁定：固定在当前屏幕顶部/侧边正中并禁止拖动；关闭后恢复原位置。"""
+    def set_center_locked(self, on: bool, save: bool = True):
+        """居中锁定：固定在当前屏幕顶部/侧边正中并禁止拖动；关闭后恢复原位置。
+        T07_RELOAD: save=False 时仅同步运行态，不写配置。"""
         on = bool(on)
         if on == self.center_locked:
             return
         if on:
             self._saved_pos_frac = self.pos_frac
             self.pos_frac = 0.5
-            cfg.set("island.pos", 0.5)
+            if save:
+                cfg.set("island.pos", 0.5)
         else:
             self.pos_frac = getattr(self, "_saved_pos_frac", 0.5)
-            cfg.set("island.pos", round(self.pos_frac, 4))
+            if save:
+                cfg.set("island.pos", round(self.pos_frac, 4))
         self.center_locked = on
-        cfg.set("island.center_locked", on)
-        self._kick()
-
-    def set_center_locked(self, on: bool):
-        """居中锁定：固定在当前屏幕顶部/侧边正中并禁止拖动；关闭后恢复原位置。"""
-        on = bool(on)
-        if on == self.center_locked:
-            return
-        if on:
-            self._saved_pos_frac = self.pos_frac
-            self.pos_frac = 0.5
-            cfg.set("island.pos", 0.5)
-        else:
-            self.pos_frac = getattr(self, "_saved_pos_frac", 0.5)
-            cfg.set("island.pos", round(self.pos_frac, 4))
-        self.center_locked = on
-        cfg.set("island.center_locked", on)
+        if save:
+            cfg.set("island.center_locked", on)
         self._kick()
 
     def corner_radius(self) -> float:
@@ -629,10 +617,10 @@ class Island(QtWidgets.QWidget):
         except Exception:
             return float(FLOAT_GAP)
 
-    def set_island_style(self, s: str):
+    def set_island_style(self, s: str, save: bool = True):
         s = s if s in ("snap", "float", "strip") else "snap"
         cfg.set("island.edge_strip", False, save=False)
-        cfg.set("island.style", s)
+        cfg.set("island.style", s, save=save)
         if s == "float":
             self.neck_edge = None
             self.neck_s.snap(0)
@@ -684,7 +672,9 @@ class Island(QtWidgets.QWidget):
         self.locks.discard("pin")
         self.stack.currentWidget().on_hide()
         if cfg.get("island.last_tab") != self._page_key:
-            cfg.set("island.last_tab", self._page_key)          # 下次（包括重启后）打开仍是这一页
+            # T07_CORRUPT_PROTECT: 配置读取异常时本次仅更新内存，避免启动自动写入覆盖损坏原文件
+            _save = not bool(getattr(cfg, "load_error", ""))
+            cfg.set("island.last_tab", self._page_key, save=_save)          # 下次（包括重启后）打开仍是这一页
         self.expanded_changed.emit(False)
         self._kick()
 
@@ -1927,8 +1917,8 @@ class Island(QtWidgets.QWidget):
     def passthrough(self) -> bool:
         return bool(cfg.get("island.passthrough", False))
 
-    def set_passthrough(self, on: bool):
-        cfg.set("island.passthrough", bool(on))
+    def set_passthrough(self, on: bool, save: bool = True):
+        cfg.set("island.passthrough", bool(on), save=save)
         self._apply_passthrough()
         if on and self.expanded and not self.pinned():
             self.collapse()
@@ -1950,8 +1940,8 @@ class Island(QtWidgets.QWidget):
     def capture_visible(self) -> bool:
         return not bool(cfg.get("island.exclude_from_capture", False))
 
-    def set_capture_visible(self, on: bool):
-        cfg.set("island.exclude_from_capture", not on)
+    def set_capture_visible(self, on: bool, save: bool = True):
+        cfg.set("island.exclude_from_capture", not on, save=save)
         self.apply_capture_mode()
 
     def apply_capture_mode(self):
@@ -1969,12 +1959,12 @@ class Island(QtWidgets.QWidget):
             m = "always" if cfg.get("island.pinned", False) else "hover"
         return m
 
-    def set_expand_mode(self, mode: str):
+    def set_expand_mode(self, mode: str, save: bool = True):
         """hover = 点击展开、点别处收起；always = 一直展开；never = 一直收起。"""
         if mode not in ("hover", "always", "never"):
             return
         cfg.set("island.expand_mode", mode, save=False)
-        cfg.set("island.pinned", mode == "always")
+        cfg.set("island.pinned", mode == "always", save=save)
         if mode != "hover":
             self.locks.discard("pin")
         if mode == "always":

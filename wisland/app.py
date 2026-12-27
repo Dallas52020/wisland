@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 import time
 import traceback
@@ -21,6 +22,16 @@ from .core.config import (CONFIG_PATH, DATA_DIR, ROOT, ball_add_mounted, ball_le
 from .core.version import VERSION
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s，,；;]+")
+_SECRET_RE = re.compile(r"(?i)(api[_-]?key|token|secret|authorization|password)([\"'\s:=]+)([^\s\"'，,]{4,})")
+
+
+def _safe_error_text(msg, limit: int = 48) -> str:
+    """T07_FAIL_TEXT: 失败提示脱敏（隐藏本机路径与疑似密钥）并限制长度。"""
+    t = str(msg or "").replace("\n", " ").strip()
+    t = _PATH_RE.sub("…", t)
+    t = _SECRET_RE.sub(r"\1\2***", t)
+    return t[:limit]
 
 
 class Actions(QtCore.QObject):
@@ -239,7 +250,19 @@ def main():
             return 0.0
 
     island = Island(pages, peak_fn=peak)
-    island.set_grid(bool(cfg.get("dev.grid_on", False)), int(cfg.get("dev.grid_step", 20)))
+
+    def _apply_dev_effects():
+        """T07_DEV_UNIFIED: 调试视觉效果（网格叠层、小形象边框）同时受 dev.enabled 控制；
+        保留 dev.grid_on / dev.pet_border / dev.grid_step 偏好，不修改网格间距与任何布局尺寸。"""
+        dev_on = bool(cfg.get("dev.enabled", False))
+        step = int(cfg.get("dev.grid_step", 20))
+        island.set_grid(bool(cfg.get("dev.grid_on", False)) and dev_on, step)
+        try:
+            P["home"].pet.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    _apply_dev_effects()
     ctx.island = island
     harness = HarnessBridge(parent=app)
     compact = island.compact
@@ -424,6 +447,21 @@ def main():
             _ball_refresh_runtime()
             raise
         apply_ball_cfg()
+        return True
+
+    # ---------------- 开发者模式统一控制（T07_DEV_UNIFIED） ----------------
+    def set_dev_mode(on):
+        """切换开发者模式：持久化 + 记录用户主动开启；立即撤下/恢复调试视觉效果并同步设置面板。"""
+        on = bool(on)
+        cur = bool(cfg.get("dev.enabled", False))
+        rec = bool(cfg.get("config_meta.dev_enabled_by_user", False))
+        if cur != on or rec != on:
+            cfg.set_dev_enabled(on)
+        _apply_dev_effects()
+        try:
+            settings_panel.apply_dev_mode_state()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         return True
 
     # ---------------- 媒体 ----------------
@@ -681,9 +719,70 @@ def main():
         cfg.set("island.page_order", [p.key for p in pages])
         island.refresh_pages()
 
+    def _reload_fail_feedback(msg: str):
+        sub = str(msg or "配置无效")
+        for prefix in ("配置重载失败：", "配置重载失败:"):
+            if sub.startswith(prefix):
+                sub = sub[len(prefix):]
+        try:
+            island.activity({"glyph": G.GEAR, "title": "配置重载失败", "sub": _safe_error_text(sub, 48)}, 4.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_runtime_from_cfg(prev_playlist: str | None = None):
+        """T07_RELOAD: 将当前内存配置统一同步到灵动岛/页面/主题/主页/音乐来源/开发者调试效果等运行态（不写盘）。"""
+        _apply_page_order()
+        apply_pages()
+        theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
+        island.set_island_style(str(cfg.get("island.style", "snap") or "snap"), save=False)
+        island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"), save=False)
+        island.set_passthrough(bool(cfg.get("island.passthrough", False)), save=False)
+        island.set_capture_visible(not bool(cfg.get("island.exclude_from_capture", False)), save=False)
+        island.set_always_on_top(bool(cfg.get("island.always_on_top", True)))
+        island.set_expand_width(float(cfg.get("island.expand_width", 660)), save=False)
+        cfg.clear_preview()   # 清除预览层记录（值与已加载配置一致，不写盘）
+        island.set_corner_radius(float(cfg.get("island.corner_radius", 30)), save=False)
+        island.set_center_locked(bool(cfg.get("island.center_locked", False)), save=False)
+        try:
+            compact.set_view(str(cfg.get("island.compact_view", "clock") or "clock"))
+        except Exception:  # noqa: BLE001
+            pass
+        P["home"].build_launcher()
+        P["home"].apply_home_cfg()
+        island.register_hotkeys()
+        try:
+            ctx.weather.refresh()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        new_pl = str(cfg.get("media.playlist_dir", "") or "")
+        if prev_playlist is not None and new_pl != prev_playlist:
+            ctx.local_player.load_folder(new_pl)
+        _apply_dev_effects()
+        island._kick()
+        island.update()
+        for w in island.findChildren(QtWidgets.QWidget):
+            w.update()
+
+    def _restore_panel_best_effort(panel):
+        try:
+            panel.sync_from_config()
+            return
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        try:
+            rebuild_settings_panel(force_rebuild=True)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
     def reload_cfg():
-        # T01_RELOAD_TX: 校验/迁移失败时保留上次有效配置与界面状态，并给出可操作错误提示
+        # T01_RELOAD_TX + T07_RELOAD: 校验/迁移失败或同步失败时保留上次有效配置与界面状态，不误报成功
         prev_data = copy.deepcopy(cfg.data)
+        prev_playlist = str(cfg.get("media.playlist_dir", "") or "")
+        panel = settings_panel
+        try:
+            panel.prepare_for_reload()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         try:
             ok = cfg.load()
         except Exception as exc:  # noqa: BLE001
@@ -691,23 +790,45 @@ def main():
             ok = False
             cfg.load_error = f"配置重载失败：{exc}"
         if not ok:
-            island.activity({"glyph": G.GEAR, "title": "配置重载失败",
-                             "sub": (cfg.load_error or "配置无效")[:48]}, 4.0)
+            try:
+                panel.sync_from_config()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                _restore_panel_best_effort(panel)
+            _reload_fail_feedback(cfg.load_error or "配置无效")
             return False
-        # T05_BALL_APPLY_GUARD: 先完成挂载兼容字段同步；失败则回退内存/运行态/界面，不报告重载成功
+        # T05_BALL_APPLY_GUARD: 先完成挂载兼容字段同步；失败回滚且不报告重载成功
         if not apply_ball_cfg():
             cfg.data = prev_data
             cfg.load_error = "配置重载失败：挂载兼容字段写入失败"
             _ball_refresh_runtime()
-            island.activity({"glyph": G.GEAR, "title": "配置重载失败",
-                             "sub": "挂载兼容字段写入失败"}, 4.0)
+            _restore_panel_best_effort(panel)
+            _reload_fail_feedback(cfg.load_error)
             return False
-        _apply_page_order()
-        apply_pages()
-        theme.set_mode(cfg.get("island.theme", "auto"))
-        island.register_hotkeys()
-        P["home"].build_launcher()
-        ctx.weather.refresh()
+
+        def _fail(msg: str):
+            cfg.data = prev_data
+            cfg.load_error = msg
+            try:
+                _ball_refresh_runtime()
+                _apply_runtime_from_cfg(prev_playlist)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            _restore_panel_best_effort(panel)
+            _reload_fail_feedback(msg)
+            return False
+
+        try:
+            _apply_runtime_from_cfg(prev_playlist)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            return _fail("配置重载失败：运行态应用失败")
+        try:
+            panel.sync_from_config()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            return _fail("配置重载失败：设置界面同步失败")
+        # 所有必要同步完成后再显示成功提示
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
         return True
 
@@ -791,7 +912,6 @@ def main():
         try:
             return (f"{island.width()} × {island.height()}  ·  {island.nav.current()}  ·  "
                     f"{cfg.get('island.theme', 'auto')}  ·  "
-                    f"{'已连接' if harness.online else '未连接'}  ·  "
                     f"{'录制中' if ctx.recorder.running else '空闲'}")
         except Exception:
             return "读取失败"
@@ -945,17 +1065,15 @@ def main():
         "get_playlist_dir": lambda: cfg.get("media.playlist_dir", ""),
         "set_playlist_dir": lambda p: (cfg.set("media.playlist_dir", p), ctx.local_player.load_folder(p)),
         "get_dev_enabled": lambda: bool(cfg.get("dev.enabled", False)),
-        "dev_enabled": lambda on: cfg.set_dev_enabled(bool(on)),  # T01_DEV_RECORD: 持久化主动开启记录
+        "dev_enabled": set_dev_mode,  # T07_DEV_UNIFIED: 持久化主动开启记录 + 统一调试效果控制
         "get_debug_info": lambda: debug_info(),
         "open_log": lambda: os.startfile(str(DATA_DIR / "wisland.log")),
         "restart": restart_app,
         "install_update": install_update,
         "get_grid_on": lambda: bool(cfg.get("dev.grid_on", False)),
         "get_pet_border": lambda: bool(cfg.get("dev.pet_border", True)),
-        "pet_border": lambda on: (cfg.set("dev.pet_border", bool(on)),
-                                  P["home"].pet.update(), island.update()),
-        "grid_on": lambda on: (cfg.set("dev.grid_on", bool(on)),
-                               island.set_grid(bool(on), int(cfg.get("dev.grid_step", 20)))),
+        "pet_border": lambda on: (cfg.set("dev.pet_border", bool(on)), _apply_dev_effects()),
+        "grid_on": lambda on: (cfg.set("dev.grid_on", bool(on)), _apply_dev_effects()),
         "get_station_action": lambda: str(cfg.get("station.drag_action", "copy") or "copy"),
         "station_action": lambda a: cfg.set("station.drag_action", "move" if a == "move" else "copy"),
         "get_ball_enabled": lambda: bool(cfg.get("island.ball_enabled", True)),
@@ -993,8 +1111,7 @@ def main():
         "get_home_opt": lambda k: bool(cfg.get(f"home.{k}", True)),
         "set_home_opt": lambda k, on: (cfg.set(f"home.{k}", bool(on)), P["home"].apply_home_cfg()),
         "get_grid_step": lambda: int(cfg.get("dev.grid_step", 20)),
-        "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)),
-                                island.set_grid(bool(cfg.get("dev.grid_on", False)), int(v))),
+        "grid_step": lambda v: (cfg.set("dev.grid_step", int(v)), _apply_dev_effects()),
         "export_settings_preset": lambda path: export_settings_preset(path),
         "import_settings_preset": lambda path: import_settings_preset(path),
         "get_preset_status": lambda: ctx.preset_status,
@@ -1020,15 +1137,27 @@ def main():
     harness.status_changed.connect(lambda s: settings_panel.set_bridge_status(s["online"]))
 
     # ---------------- 设置预设 JSON 导入 / 导出（PRESET_IMPORT_EXPORT） ----------------
-    def rebuild_settings_panel():
-        """导入预设后重建设置面板，让所有界面选项与最新配置保持一致。"""
+    def rebuild_settings_panel(force_rebuild: bool = False):
+        """T07_PANEL_SYNC: 优先原地同步现有设置面板控件（不销毁重建）；仅在同步失败时重建并保留用户操作状态。"""
         nonlocal settings_panel
         old = settings_panel
+        if not force_rebuild:
+            try:
+                old.sync_from_config()
+                try:
+                    old.set_bridge_status(harness.online)
+                except Exception:  # noqa: BLE001
+                    pass
+                return old
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         try:
+            old_state = old.export_panel_state()
             was_visible = old.isVisible()
             old_opacity = old.windowOpacity()
             old_pos = old.pos()
         except RuntimeError:
+            old_state = {}
             was_visible, old_opacity, old_pos = False, 1.0, None
         new = SettingsPanel(settings_cb)
         settings_panel = new
@@ -1037,19 +1166,35 @@ def main():
             new.set_bridge_status(harness.online)
         except Exception:  # noqa: BLE001
             pass
+        # 先恢复窗口可见状态/位置（showEvent 会重置折叠与滚动，状态恢复放在 show 之后）
         if was_visible:
             try:
                 new.setWindowOpacity(old_opacity)
                 if old_pos is not None:
                     new.move(old_pos)
             except Exception:  # noqa: BLE001
-                pass
+                traceback.print_exc()
             new.show()
             new.raise_()
+        # 恢复上次有效路由（不可访问/开发者关闭时回落系统）
+        old_route = str(old_state.get("route") or "") if isinstance(old_state, dict) else ""
+        target = None
+        if old_route:
             try:
-                new._open_category("system")
+                target, _anchor, _show_back = new.resolve_route(old_route)
             except Exception:  # noqa: BLE001
-                traceback.print_exc()
+                target = None
+        if target is None:
+            target = "system"
+        try:
+            new.open_route(target)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        # 在 show/open_route 之后恢复折叠状态、滚动位置与报告草稿
+        try:
+            new.restore_panel_state(old_state)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         try:
             old.hide()
             old.deleteLater()
@@ -1058,34 +1203,12 @@ def main():
         return new
 
     def apply_preset_runtime():
-        """把导入后的配置同步应用到正在运行的界面与灵动岛。"""
+        """把导入后的配置同步应用到正在运行的界面与灵动岛（统一走 reload_cfg + 原地控件同步）。"""
         try:
-            reload_cfg()
+            return bool(reload_cfg())
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-        try:
-            theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
-            island.set_island_style(str(cfg.get("island.style", "snap") or "snap"))
-            island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"))
-            island.set_passthrough(bool(cfg.get("island.passthrough", False)))
-            island.set_capture_visible(not bool(cfg.get("island.exclude_from_capture", False)))
-            island.set_always_on_top(bool(cfg.get("island.always_on_top", True)))
-            island.set_expand_width(float(cfg.get("island.expand_width", 660)))
-            island.set_corner_radius(float(cfg.get("island.corner_radius", 30)))
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-        try:
-            P["home"].apply_home_cfg()
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-        try:
-            island.set_grid(bool(cfg.get("dev.grid_on", False)), int(cfg.get("dev.grid_step", 20)))
-            island._kick()
-            island.update()
-            for w in island.findChildren(QtWidgets.QWidget):
-                w.update()
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
+            return False
 
     def export_settings_preset(path: str):
         import json
@@ -1126,7 +1249,14 @@ def main():
         except Exception as exc:  # noqa: BLE001
             ctx.preset_status = (False, f"导入失败：写入配置时出错，现有配置未被破坏（{exc}）")
             return ctx.preset_status
-        apply_preset_runtime()
+        runtime_ok = apply_preset_runtime()
+        if not runtime_ok:
+            ctx.preset_status = (False, "导入已写入配置文件，但应用运行态/设置界面失败，请查看提示后重试「重载配置」")
+            try:
+                rebuild_settings_panel()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            return ctx.preset_status
         lines = [f"导入成功：已应用预设（{report['applied']} 项，缺失项按默认值补齐 {report['defaults_filled']} 项）"]
         if report["unknown"]:
             lines.append(f"未知配置项 {report['unknown']} 个已保留记录（preset_import.unknown）")
@@ -1350,7 +1480,7 @@ def main():
     if getattr(cfg, "load_error", ""):
         # T01_LOAD_ERROR_TOAST: 启动时配置损坏/迁移写入失败，给出可操作提示（配置保持默认/上次有效，原文件已另存备份）
         QtCore.QTimer.singleShot(900, lambda msg=str(cfg.load_error): island.activity(
-            {"glyph": G.GEAR, "title": "配置读取异常", "sub": msg[:48]}, 5.0))
+            {"glyph": G.GEAR, "title": "配置读取异常", "sub": _safe_error_text(msg, 48)}, 5.0))
     if cfg.needs_onboarding():
         QtCore.QTimer.singleShot(650, lambda: show_onboarding(False))
 
