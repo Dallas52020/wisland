@@ -36,49 +36,105 @@ def _fmt_size(n) -> str:
 
 
 def format_import_result(res: dict) -> str:
-    """T09: 统一批量加入反馈（成功/失败/跳过数量与首个原因；移动保留副本时明确提示原文件未移除）。"""
+    """T09 R2: 统一批量加入反馈，逐项结果与实际磁盘状态一致。
+
+    区分：完整复制 / 完整移动 / 已复制且源文件完整保留 / 已复制且源目录部分保留 /
+    源文件发生变化 / 复制失败 / 跳过 / 索引失败 / 恢复失败。
+    """
     res = res or {}
-    added = len(res.get("added") or [])
+    added_n = len(res.get("added") or [])
     errors = list(res.get("errors") or [])
     warnings = list(res.get("warnings") or [])
-    failed = int(res.get("failed") or len(errors))
     skipped = int(res.get("skipped_count") or len(res.get("skipped") or []))
-    copied_only = int(res.get("copied_only") or 0)
-    moved = int(res.get("moved") or 0)
-    action = str(res.get("action") or ("move" if (moved or copied_only) else "copy"))
-    if added <= 0:
-        if failed:
-            text = f"加入失败：{errors[0] if errors else '没有可加入的项目'}"
-            if failed > 1:
-                text += f"（共 {failed} 项未完成）"
-            if skipped:
-                text += f"，{skipped} 项已跳过"
-            return text
-        if skipped:
-            first = (res.get("skipped") or [""])[0]
-            return f"已跳过 {skipped} 项" + (f"：{first}" if first else "")
-        return ""
+    results = list(res.get("results") or [])
+    action = str(res.get("action") or ("move" if int(res.get("moved") or 0) else "copy"))
+    if results:
+        def _st(name, code=None):
+            out = [r for r in results if r.get("status") == name and (code is None or r.get("code") == code)]
+            return out
+        copied = len(_st("copied"))
+        moved = len(_st("moved"))
+        kept = len(_st("copied_source_kept"))
+        partial_list = _st("copied_source_partial")
+        changed_list = _st("source_changed")
+        failed_list = _st("failed")
+        index_failed = len([r for r in failed_list if r.get("code") == "index_failed"])
+        restore_failed = len([r for r in failed_list if r.get("code") == "restore_failed"])
+        copy_failed = len(failed_list) - index_failed - restore_failed
+        skipped_l = _st("skipped")
+    else:
+        # 兼容旧式结果字典（无逐项 results）
+        moved = int(res.get("moved") or 0)
+        copied = int(res.get("copied") or (added_n if action == "copy" else 0))
+        kept = int(res.get("copied_source_kept") or res.get("copied_only") or 0)
+        partial_list = []
+        changed_list = []
+        index_failed = int(res.get("index_failed") or 0)
+        restore_failed = int(res.get("restore_failed") or 0)
+        failed_total = int(res.get("failed") or len(errors))
+        copy_failed = max(0, failed_total - index_failed - restore_failed)
+        skipped_l = list(res.get("skipped") or [])
+    partial = len(partial_list)
+    changed = len(changed_list)
+    moved_any = (moved + kept + partial + changed) > 0
+    parts: list = []
     if action == "move":
-        text = f"已移动 {moved} 项" if moved else "未移动任何项"
-        if copied_only:
-            text += f"，{copied_only} 项文件已复制，原文件未能移除"
-        if failed:
-            text += f"，{failed} 项未完成"
-        if skipped:
-            text += f"，{skipped} 项已跳过"
-        if errors and not copied_only:
-            text += f"：{errors[0]}"
-        elif not moved and not copied_only and warnings:
-            text += f"：{warnings[0]}"
-        return text
-    text = f"已复制 {added} 项"
-    if failed:
-        text += f"，{failed} 项未完成"
+        if moved:
+            parts.append(f"已移动 {moved} 项")
+        if kept:
+            parts.append(f"{kept} 项文件已复制，原文件未能移除")
+        if partial:
+            removed_n = sum(int(r.get("removed_files") or 0) for r in partial_list)
+            kept_n = sum(int(r.get("kept_files") or 0) for r in partial_list)
+            kept_d = sum(int(r.get("kept_dirs") or 0) for r in partial_list)
+            extra = f"已移除 {removed_n} 个文件，保留 {kept_n} 个文件"
+            if kept_d:
+                extra += f"、{kept_d} 个目录"
+            parts.append(f"{partial} 项文件夹已复制，源目录部分保留（{extra}）")
+        if changed:
+            with_copy = sum(1 for r in changed_list if r.get("item"))
+            if with_copy == changed:
+                parts.append(f"{changed} 项源文件发生变化，已保留原文件与副本")
+            elif with_copy == 0:
+                parts.append(f"{changed} 项源文件发生变化，已保留原文件")
+            else:
+                parts.append(f"{changed} 项源文件发生变化，已保留原文件（其中 {with_copy} 项副本已保留）")
+        if not moved and not parts:
+            parts.append("未移动任何项")
+        elif not moved:
+            parts[0] = "未移动任何项，" + parts[0]
+    else:
+        if copied or added_n:
+            parts.append(f"已复制 {copied or added_n} 项")
+        if kept:
+            parts.append(f"{kept} 项文件已复制，原文件未能移除")
+        if partial:
+            parts.append(f"{partial} 项文件夹已复制，源目录部分保留")
+        if changed:
+            parts.append(f"{changed} 项源文件发生变化，已保留原文件")
+    if copy_failed:
+        msg = errors[0] if errors else ""
+        parts.append(f"{copy_failed} 项未完成" + (f"：{msg}" if msg else ""))
+    if index_failed:
+        parts.append(f"{index_failed} 项索引失败，已保留原文件")
+    if restore_failed:
+        parts.append(f"{restore_failed} 项恢复失败，文件位于中转站目录")
     if skipped:
-        text += f"，{skipped} 项已跳过"
-    if errors:
-        text += f"：{errors[0]}"
-    return text
+        parts.append(f"{skipped} 项已跳过")
+    if parts:
+        if not added_n and not moved and not kept and not partial and not changed and not skipped and copy_failed:
+            first = errors[0] if errors else "没有可加入的项目"
+            text = f"加入失败：{first}"
+            if copy_failed > 1:
+                text += f"（共 {copy_failed} 项未完成）"
+            return text
+        return "，".join(parts)
+    if failed_total := int(res.get("failed") or len(errors)):
+        return f"加入失败：{errors[0] if errors else '没有可加入的项目'}" + (f"（共 {failed_total} 项未完成）" if failed_total > 1 else "")
+    if skipped:
+        first = (res.get("skipped") or [""])[0]
+        return f"已跳过 {skipped} 项" + (f"：{first}" if first else "")
+    return ""
 
 
 class StationCapsule(Hoverable):
@@ -998,3 +1054,11 @@ class FileStationPage(Page):
         else:
             self.svc.clear()
             self._selected.clear()
+        rr = getattr(self.svc, "last_remove_result", None) or {}
+        failed = rr.get("failed") or []
+        if failed:
+            reason = str(failed[0].get("reason") or "无法删除")
+            self._notice(f"删除未完成：{reason}（{len(failed)} 项已保留在索引）", 3.8)
+        elif not rr.get("index_saved", True):
+            self._notice("中转站索引保存失败：索引记录已保留，可重试清理", 3.8)
+        self._refresh()
