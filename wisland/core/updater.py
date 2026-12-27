@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import DATA_DIR
-from .version import REPO_URL, is_newer_release
+from .version import REPO_URL, is_newer_release, is_prerelease_tag
 
 APP_ROOT = Path(__file__).resolve().parents[2]
 UPDATES_DIR = DATA_DIR / "updates"
@@ -46,6 +46,10 @@ class UpdateCancelled(UpdateError):
 
 class UpdateIntegrityError(UpdateError):
     """安装包完整性校验失败。"""
+
+
+class UpdateVerificationUnavailable(UpdateError):
+    """无法从官方 Release 独立确认更新包（网络异常/官方资产不可用），保留安装包稍后重试。"""
 
 
 def fmt_size(n) -> str:
@@ -245,6 +249,8 @@ def pick_installer_asset(release: dict) -> dict | None:
     下载时再按响应头获取大小并做完整性校验。
     """
     tag = str(release.get("tag_name") or "").strip()
+    if is_prerelease_tag(tag):
+        return None   # 正式版不选择测试预发布版本
     want = installer_name_for(tag)
     assets = release.get("assets") or []
     picked = None
@@ -420,77 +426,218 @@ def invalidate_package(reason: str, state: dict | None = None, remove_file: bool
     return ok, ("" if ok else LAST_STATE_ERROR), st
 
 
-def validate_downloaded_state(state: dict | None = None, asset: dict | None = None) -> tuple[bool, str, dict]:
-    """T11: 以文件系统实时状态重新确认安装包有效（不信任 state.json 中的历史校验结果）。
+OFFICIAL_API_REPO = "https://api.github.com/repos/Dallas52020/wisland"
 
-    校验：状态/版本（必须新于当前版本）、文件名规则、可信 SHA-256 摘要存在、大小记录、
-    可选 release 资产一致性（同版本不同摘要/大小/名称 => 更新包变化）、文件存在且在更新目录内、
-    PE 头 + 大小 + 完整 SHA-256 重新计算。
+
+def _official_asset_from_release(release: dict, tag: str) -> tuple[dict | None, str]:
+    if not isinstance(release, dict):
+        return None, "官方 Release 数据无效"
+    rtag = str(release.get("tag_name") or "").strip()
+    if not rtag or rtag.lower() != str(tag or "").strip().lower():
+        return None, f"官方 Release 目标版本不一致（期望 {tag}，实际 {rtag or '未知'}）"
+    asset = pick_installer_asset(release)
+    if not asset:
+        return None, "官方 Release 未提供软件本体安装程序"
+    name = str(asset.get("name") or "")
+    want = installer_name_for(tag)
+    if not INSTALLER_NAME_RE.match(name) or (want and name != want):
+        return None, "官方 Release 安装程序名称与目标版本不匹配"
+    try:
+        size = int(asset.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    sha = str(asset.get("sha256") or "").strip().lower()
+    if size <= 0:
+        return None, "官方 Release 未提供安装包大小"
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return None, "官方 Release 未提供可信摘要（SHA-256）"
+    return {"tag": rtag, "name": name, "size": size, "sha256": sha,
+            "url": str(asset.get("url") or "")}, ""
+
+
+def _fetch_official_release_api(tag: str, timeout: float = 12.0) -> dict:
+    import urllib.parse as _up
+    urls = [f"{OFFICIAL_API_REPO}/releases/tags/{_up.quote(str(tag), safe='')}",
+            f"{OFFICIAL_API_REPO}/releases/latest"]
+    last_err = None
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Whisland-Update-Verify",
+                                                       "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            asset, why = _official_asset_from_release(data, tag)
+            if asset:
+                return asset
+            last_err = why
+            if url.endswith("/latest"):
+                break
+        except Exception as exc:  # noqa: BLE001
+            last_err = f"{type(exc).__name__}: {exc}"
+    raise UpdateVerificationUnavailable(str(last_err or "无法读取官方 Release"))
+
+
+def _fetch_official_release_atom_asset(tag: str, timeout: float = 12.0) -> dict:
+    """API 不可用时使用官方 Releases Atom + 附件页摘要 + HEAD 大小进行独立确认。"""
+    import xml.etree.ElementTree as _ET
+    url = f"{REPO_URL.rstrip('/')}/releases.atom"
+    req = urllib.request.Request(url, headers={"User-Agent": "Whisland-Update-Verify"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    root = _ET.fromstring(raw)
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    entry = root.find("a:entry", ns)
+    if entry is None:
+        raise UpdateVerificationUnavailable("官方 Releases Atom 中没有发布条目")
+    link = ""
+    for el in entry.findall("a:link", ns):
+        if el.attrib.get("rel", "alternate") == "alternate":
+            link = el.attrib.get("href", "")
+            break
+    rtag = link.rstrip("/").split("/")[-1] if "/releases/tag/" in link else ""
+    if not rtag or rtag.lower() != str(tag or "").strip().lower():
+        raise UpdateVerificationUnavailable(f"官方 Atom 目标版本不一致（期望 {tag}，实际 {rtag or '未知'}）")
+    want = installer_name_for(tag)
+    for extra in fetch_expanded_assets(tag, timeout=timeout):
+        name = str(extra.get("name") or "")
+        if name != want:
+            continue
+        sha = _asset_sha256(extra)
+        if not sha:
+            raise UpdateVerificationUnavailable("官方附件页未提供可信摘要（SHA-256）")
+        dl = str(extra.get("browser_download_url") or "")
+        if not dl.startswith("https://"):
+            raise UpdateVerificationUnavailable("官方安装包下载地址无效")
+        try:
+            hreq = urllib.request.Request(dl, method="HEAD", headers={"User-Agent": "Whisland-Update-Verify"})
+            with urllib.request.urlopen(hreq, timeout=timeout) as hresp:
+                clen = hresp.headers.get("Content-Length")
+                size = int(clen) if clen and str(clen).isdigit() else 0
+        except Exception as exc:  # noqa: BLE001
+            raise UpdateVerificationUnavailable(f"无法确认官方安装包大小（{type(exc).__name__}）") from exc
+        if size <= 0:
+            raise UpdateVerificationUnavailable("官方未提供安装包大小")
+        return {"tag": rtag, "name": name, "size": size, "sha256": sha, "url": dl}
+    raise UpdateVerificationUnavailable("官方 Release 未提供软件本体安装程序")
+
+
+def fetch_official_release_asset(tag: str, timeout: float = 12.0) -> dict:
+    """T12 R2: 独立从官方 GitHub Release 确认目标版本/安装包名称/大小/可信摘要。
+
+    先使用 GitHub Releases API（按 tag，其次 latest 且必须 tag 一致）；API 不可用时回退官方
+    Releases Atom + 附件页 SHA-256 + 官方下载地址 HEAD 大小。任何一环失败抛出
+    UpdateVerificationUnavailable（不返回不确定资产）。
+    """
+    tag = str(tag or "").strip()
+    if not tag:
+        raise UpdateVerificationUnavailable("缺少目标版本信息")
+    api_err = None
+    try:
+        return _fetch_official_release_api(tag, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        api_err = exc
+    try:
+        return _fetch_official_release_atom_asset(tag, timeout=timeout)
+    except Exception as atom_err:  # noqa: BLE001
+        msg = f"{api_err}; 备用官方通道：{atom_err}"
+        raise UpdateVerificationUnavailable(msg) from atom_err
+
+
+UNAVAILABLE_VERIFY_MSG = "暂时无法验证更新包：缺少独立可信的官方 Release 资产信息/可信摘要，请稍后重试"
+
+
+def verify_downloaded_package(state: dict | None = None, official_asset: dict | None = None,
+                              allow_fetch: bool = True, timeout: float = 12.0) -> tuple[bool, str, str, dict, dict | None]:
+    """T12 R2: 安装包最终执行前的独立可信校验。
+
+    返回 (ok, reason, kind, state, official_asset)：
+    - kind="ok"：官方 Release 资产（目标版本/名称/大小/可信摘要）与本地安装包实际内容（实时大小/SHA-256）一致；
+    - kind="unavailable"：无法取得官方 Release 资产或官方未提供完整大小/摘要（网络异常/官方不可用），
+      保留本地状态与安装包，稍后可重试，不得降低标准执行；
+    - kind="invalid"：目标版本/文件名/官方资产与本地记录冲突、安装包内容缺失/变化/损坏等，应重新下载。
+
+    本地 state.json 的 sha256/digest_source/installer_name/file_path/历史成功状态均不作为可信来源；
+    official_asset 缺失时必须通过官方获取机制取得。
     """
     st = dict(state if isinstance(state, dict) else load_state())
     if not st:
-        return False, "没有已下载的安装包", st
+        return False, "没有已下载的安装包", "invalid", st, None
     status = str(st.get("status") or "")
     if status == "invalid_package":
-        return False, str(st.get("error") or "安装包已失效"), st
+        return False, str(st.get("error") or "安装包已失效"), "invalid", st, None
     if status not in ("downloaded", "deferred", "install_failed"):
-        return False, "当前没有可安装的安装包", st
+        return False, "当前没有可安装的安装包", "invalid", st, None
     tag = str(st.get("tag") or "").strip()
     if not tag or not is_newer_release(tag):
-        return False, "安装包版本已不是新版本（可能已安装或低于当前版本）", st
+        return False, "安装包版本已不是新版本（可能已安装或低于当前版本）", "invalid", st, None
     name = str(st.get("installer_name") or "")
     want = installer_name_for(tag)
     if not INSTALLER_NAME_RE.match(name) or (want and name != want):
-        return False, "安装包文件名与版本不匹配", st
-    sha = str(st.get("sha256") or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", sha):
-        return False, "缺少可信摘要（SHA-256），无法确认安装包完整性", st
-    try:
-        size = int(st.get("size") or 0)
-    except (TypeError, ValueError):
-        size = 0
-    if size <= 0:
-        return False, "安装包大小记录无效", st
-    if asset:
-        an = str(asset.get("name") or "")
-        if an and an != name:
-            return False, "更新包名称已发生变化，请重新下载", st
+        return False, "安装包文件名与版本不匹配", "invalid", st, None
+    if official_asset is None:
+        if not allow_fetch:
+            return False, UNAVAILABLE_VERIFY_MSG, "unavailable", st, None
         try:
-            asz = int(asset.get("size") or 0)
-        except (TypeError, ValueError):
-            asz = 0
-        if asz > 0 and asz != size:
-            return False, "更新包大小已发生变化，请重新下载", st
-        asha = str(asset.get("sha256") or "").strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", asha):
-            asha = ""
-        if asha and asha != sha:
-            return False, "更新包摘要发生变化（可信摘要不一致），请重新下载", st
-    confirmed_by_asset = False
-    if asset:
-        asha2 = str(asset.get("sha256") or "").strip().lower()
-        confirmed_by_asset = bool(re.fullmatch(r"[0-9a-f]{64}", asha2)) and asha2 == sha
-    digest_source = str(st.get("digest_source") or "").strip()
-    if not confirmed_by_asset and digest_source not in ("release_asset", "expanded_assets", "asset_digest"):
-        return False, "无法确认安装包可信摘要来源，请重新下载", st
+            official_asset = fetch_official_release_asset(tag, timeout=timeout)
+        except UpdateVerificationUnavailable as exc:
+            return False, f"暂时无法验证更新包：{exc}，请稍后重试", "unavailable", st, None
+        except Exception as exc:  # noqa: BLE001
+            return False, f"暂时无法验证更新包：{type(exc).__name__}，请稍后重试", "unavailable", st, None
+    if not isinstance(official_asset, dict):
+        return False, UNAVAILABLE_VERIFY_MSG, "unavailable", st, None
+    aname = str(official_asset.get("name") or "")
+    asha = str(official_asset.get("sha256") or "").strip().lower()
+    try:
+        asize = int(official_asset.get("size") or 0)
+    except (TypeError, ValueError):
+        asize = 0
+    if not aname or not re.fullmatch(r"[0-9a-f]{64}", asha) or asize <= 0:
+        return False, UNAVAILABLE_VERIFY_MSG, "unavailable", st, None
+    if aname != name:
+        return False, "官方更新包名称与本地记录不一致，请重新下载", "invalid", st, official_asset
+    try:
+        lsize = int(st.get("size") or 0)
+    except (TypeError, ValueError):
+        lsize = 0
+    lsha = str(st.get("sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", lsha):
+        return False, "安装包状态缺少可信摘要记录（SHA-256），请重新下载", "invalid", st, official_asset
+    if lsize <= 0:
+        return False, "安装包大小记录无效，请重新下载", "invalid", st, official_asset
+    if lsize != asize:
+        return False, "官方更新包大小与本地记录不一致（更新包已变化），请重新下载", "invalid", st, official_asset
+    if lsha != asha:
+        return False, "官方更新包可信摘要发生变化（更新包已变化），请重新下载", "invalid", st, official_asset
     fp = Path(str(st.get("file_path") or ""))
     try:
         if not fp.is_file():
-            return False, "安装包文件不存在或已被删除", st
+            return False, "安装包文件不存在或已被删除", "invalid", st, official_asset
         base = updates_dir().resolve()
         rp = fp.resolve()
         if base not in rp.parents:
-            return False, "安装包路径不在更新目录内", st
+            return False, "安装包路径不在更新目录内", "invalid", st, official_asset
     except OSError as exc:
-        return False, f"无法访问安装包文件（{exc}）", st
-    ok, reason = verify_file(fp, size, sha)
+        return False, f"无法访问安装包文件（{exc}）", "invalid", st, official_asset
+    ok, reason = verify_file(fp, asize, asha)
     if not ok:
-        return False, reason, st
-    return True, "", st
+        return False, reason, "invalid", st, official_asset
+    return True, "", "ok", st, official_asset
+
+
+def validate_downloaded_state(state: dict | None = None, asset: dict | None = None) -> tuple[bool, str, dict]:
+    """兼容校验入口：必须提供独立官方资产信息（asset）或由 verify_downloaded_package 获取；
+    不接受仅凭本地 state.json 的摘要/来源标记。"""
+    ok, reason, _kind, st, _asset = verify_downloaded_package(state, official_asset=asset, allow_fetch=False)
+    return ok, reason, st
 
 
 def evaluate_state_for_release(release: dict) -> dict:
-    """T11: 页面同步/检查更新时核对已下载安装包；状态与实际文件不一致时转为 invalid_package。"""
+    """T12 R2: 页面同步/检查更新时使用本次官方 Release 资产独立核对已下载安装包。
+
+    - 官方资产信息完整且不一致/文件损坏：转为 invalid_package 并移除坏包；
+    - 官方资产信息缺失/不可用：不销毁本地包，返回带临时 `_verify_unavailable` 说明的状态（不持久化），
+      由界面提示暂时无法验证并允许稍后重试。
+    """
     state = reconcile_state()
     if not state:
         return {}
@@ -502,8 +649,13 @@ def evaluate_state_for_release(release: dict) -> dict:
         return state
     if status in ("downloaded", "deferred", "install_failed"):
         asset = pick_installer_asset(release or {})
-        ok, reason, _st = validate_downloaded_state(state, asset=asset if asset else None)
+        ok, reason, kind, _st, _asset = verify_downloaded_package(
+            state, official_asset=asset if asset else None, allow_fetch=False)
         if not ok:
+            if kind == "unavailable":
+                out = dict(state)
+                out["_verify_unavailable"] = reason
+                return out
             _ok2, _err2, st2 = invalidate_package(reason, state, remove_file=True)
             return st2
     return state
@@ -529,7 +681,7 @@ def ready_update(release: dict) -> dict | None:
     state = evaluate_state_for_release(release)
     status = str(state.get("status") or "")
     tag = str(release.get("tag_name") or "").strip()
-    if not state or str(state.get("tag") or "") != tag:
+    if not state or state.get("_verify_unavailable") or str(state.get("tag") or "") != tag:
         return None
     if status == "installing":
         return state
@@ -556,7 +708,7 @@ def _safe_updates_file(raw) -> Path | None:
 def discard_installer(state: dict | None = None) -> None:
     """删除已下载安装包与临时文件（仅限更新目录内部，重新下载 / 清理时使用）。"""
     state = state if state is not None else load_state()
-    for key in ("file_path", "temp_path"):
+    for key in ("file_path", "temp_path", "confirmed_path"):
         p = _safe_updates_file(state.get(key))
         if p is not None:
             try:
@@ -825,7 +977,8 @@ def download_installer(asset: dict, tag: str, version_name: str = "", progress=N
 
 
 APPLY_HELPER = r'''# -*- coding: utf-8 -*-
-"""灵动小鲸后台安装助手：等待主程序退出后静默运行安装程序，写回结果并按运行目录安全重启。"""
+"""灵动小鲸后台安装助手：等待主程序退出后校验已确认安装包并静默运行安装程序，写回结果并按运行目录安全重启。"""
+import hashlib
 import json
 import os
 import subprocess
@@ -895,10 +1048,43 @@ def _launch_app(app_dir):
     return ""
 
 
+def _verify_confirmed_installer(installer, expected_size, expected_sha):
+    """T12 R2: 执行前对实际将安装的已确认副本重新校验（存在/PE/大小/SHA-256）。"""
+    try:
+        if not os.path.isfile(installer):
+            raise ValueError("安装包文件不存在")
+        h = hashlib.sha256()
+        size = 0
+        with open(installer, "rb") as fh:
+            if fh.read(2) != b"MZ":
+                raise ValueError("不是有效的 Windows 可执行文件")
+            fh.seek(0)
+            while True:
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+        if expected_size and size != int(expected_size):
+            raise ValueError(f"大小不一致（期望 {expected_size} 字节，实际 {size} 字节）")
+        if h.hexdigest().lower() != str(expected_sha).lower():
+            raise ValueError("SHA-256 不一致")
+        return ""
+    except Exception as e:
+        return str(e)
+
+
 def main():
     args = sys.argv[1:]
     installer, log_path, pid_s, result_path, updates_dir = (args + [""] * 5)[:5]
     current_root = args[5] if len(args) > 5 else ""
+    expected_size = 0
+    if len(args) > 6:
+        try:
+            expected_size = int(args[6] or 0)
+        except Exception:
+            expected_size = 0
+    expected_sha = str(args[7] if len(args) > 7 else "").strip().lower()
     try:
         pid = int(pid_s)
     except Exception:
@@ -915,16 +1101,36 @@ def main():
         except Exception:
             time.sleep(2.5)
     time.sleep(0.4)
+    verify_err = ""
+    if expected_sha:
+        verify_err = _verify_confirmed_installer(installer, expected_size, expected_sha)
     rc = -1
     err = ""
+    if verify_err:
+        err = "安装包在启动前校验失败：" + verify_err
+    else:
+        try:
+            rc = subprocess.run([installer, "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS",
+                                 "/LOG=" + log_path], timeout=1800).returncode
+        except Exception as e:
+            err = repr(e)
+    # 仅清理本助手使用的已确认副本（data/updates/confirmed/...），原下载包保留给状态清理/重试
     try:
-        rc = subprocess.run([installer, "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS",
-                             "/LOG=" + log_path], timeout=1800).returncode
-    except Exception as e:
-        err = repr(e)
+        parts = [p.lower() for p in os.path.normpath(installer).split(os.sep)]
+        if "confirmed" in parts:
+            try:
+                os.remove(installer)
+            except Exception:
+                pass
+            try:
+                os.rmdir(os.path.dirname(installer))
+            except Exception:
+                pass
+    except Exception:
+        pass
     relaunch = ""
     relaunch_reason = ""
-    if rc == 0 and os.environ.get("WHISLAND_UPDATE_NO_RELAUNCH") != "1":
+    if rc == 0 and not verify_err and os.environ.get("WHISLAND_UPDATE_NO_RELAUNCH") != "1":
         local = os.environ.get("LOCALAPPDATA", "")
         install_dir = _read_install_dir()
         target, relaunch_reason = _relaunch_target(current_root, install_dir, local)
@@ -933,7 +1139,8 @@ def main():
             if not relaunch:
                 relaunch_reason = "launcher_not_found"
     info = {"returncode": rc, "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"), "error": err,
-            "relaunch": relaunch, "relaunch_reason": relaunch_reason}
+            "relaunch": relaunch, "relaunch_reason": relaunch_reason,
+            "verified": not bool(verify_err)}
     try:
         tmp = result_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -953,7 +1160,12 @@ if __name__ == "__main__":
 
 
 def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
-    """启动后台安装助手；启动前确认运行环境为正式安装版，并以实时文件与可信摘要重新确认安装包有效性。"""
+    """启动后台安装助手。
+
+    T12 R2: 启动前确认正式安装版环境，并独立从官方 GitHub Release 重新确认目标版本/资产名称/
+    大小/可信摘要；不信任本地 state.json 的摘要/来源标记。有效后复制为已确认副本，安装助手在
+    执行前再次校验实际将运行的副本，避免校验对象与安装对象不一致。
+    """
     env = detect_install_environment()
     if not env.get("official"):
         kind = str(env.get("kind") or "unknown")
@@ -972,7 +1184,6 @@ def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
         return False, "安装包已失效，请重新下载。"
     if not INSTALLER_NAME_RE.match(name):
         return False, "安装包文件名不符合更新包格式，已停止安装"
-    # 更新状态必须与即将执行的安装包一致，不能仅凭状态记录里的历史校验结果安装
     st_path = str(state.get("file_path") or "")
     try:
         same_path = bool(st_path) and os.path.normcase(os.path.abspath(st_path)) == os.path.normcase(os.path.abspath(str(p)))
@@ -984,18 +1195,66 @@ def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
         return False, "安装包已失效，请重新下载。"
     st_check = dict(state)
     st_check["tag"] = tag
-    ok, reason, st_v = validate_downloaded_state(st_check)
+    ok, reason, kind, st_v, official = verify_downloaded_package(
+        st_check, official_asset=None, allow_fetch=True, timeout=12.0)
     if not ok:
+        if kind == "unavailable":
+            return False, reason
         invalidate_package(reason, st_check, remove_file=True)
         return False, "安装包已失效，请重新下载。"
+    asset = official or {}
+    try:
+        asize = int(asset.get("size") or 0)
+    except (TypeError, ValueError):
+        asize = 0
+    asha = str(asset.get("sha256") or "").strip().lower()
+    aname = str(asset.get("name") or name)
+    if asize <= 0 or not re.fullmatch(r"[0-9a-f]{64}", asha):
+        return False, "暂时无法验证更新包：官方 Release 资产信息不完整，请稍后重试"
     try:
         d = updates_dir()
     except OSError as exc:
         return False, f"无法访问更新目录：{exc}"
     state = st_v if isinstance(st_v, dict) and st_v else st_check
+    confirmed = None
+    tmpc = None
+
+    def _cleanup_confirmed():
+        for cp in (tmpc, confirmed):
+            if cp is not None:
+                try:
+                    Path(cp).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if confirmed is not None:
+            try:
+                Path(confirmed).parent.rmdir()
+            except OSError:
+                pass
+
+    try:
+        cdir = d / "confirmed" / asha[:16]
+        cdir.mkdir(parents=True, exist_ok=True)
+        confirmed = cdir / aname
+        tmpc = cdir / (aname + ".tmp")
+        shutil.copyfile(str(p), str(tmpc))
+        okc, rc_reason = verify_file(str(tmpc), asize, asha)
+        if not okc:
+            _cleanup_confirmed()
+            invalidate_package(f"安装包在确认后发生变化：{rc_reason}", st_check, remove_file=True)
+            return False, "安装包已失效，请重新下载。"
+        os.replace(str(tmpc), str(confirmed))
+    except OSError as exc:
+        _cleanup_confirmed()
+        msg = f"无法准备已确认安装包：{exc}"
+        state.update({"status": "install_failed", "error": msg})
+        save_state(state)
+        return False, msg
     state.update({"status": "installing", "error": "", "file_path": str(p), "installer_name": name,
-                  "tag": tag, "install_requested_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+                  "tag": tag, "confirmed_path": str(confirmed),
+                  "install_requested_at": time.strftime("%Y-%m-%d %H:%M:%S")})
     if not save_state(state):
+        _cleanup_confirmed()
         return False, f"无法保存更新状态：{LAST_STATE_ERROR}，已停止安装"
     try:
         apply_result_path().unlink(missing_ok=True)
@@ -1005,6 +1264,7 @@ def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
     try:
         helper.write_text(APPLY_HELPER, encoding="utf-8")
     except OSError as exc:
+        _cleanup_confirmed()
         msg = f"无法写入安装助手：{exc}"
         state.update({"status": "install_failed", "error": msg})
         save_state(state)
@@ -1016,12 +1276,13 @@ def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
             exe = str(pw)
     except Exception:  # noqa: BLE001
         pass
-    cmd = [exe, "-B", str(helper), str(p), str(d / "install.log"), str(os.getpid()),
-           str(apply_result_path()), str(d), str(APP_ROOT)]
+    cmd = [exe, "-B", str(helper), str(confirmed), str(d / "install.log"), str(os.getpid()),
+           str(apply_result_path()), str(d), str(APP_ROOT), str(asize), asha]
     try:
         subprocess.Popen(cmd, cwd=str(d), creationflags=DETACHED_FLAGS, close_fds=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as exc:  # noqa: BLE001
+        _cleanup_confirmed()
         msg = f"无法启动安装助手：{exc}"
         state.update({"status": "install_failed", "error": msg})
         save_state(state)

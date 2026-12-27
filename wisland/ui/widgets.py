@@ -372,7 +372,9 @@ class Hoverable(QtWidgets.QWidget, Themed):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hover = Spring(0, 420, 1.0, 0.01)
         self._press = Spring(0, 600, 0.7, 0.01)
-        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
         self._last = time.perf_counter()
         # HOVER_GROW: 静止几何（放大基准）+ 原始尺寸上限
         self._rest = QtCore.QRect()

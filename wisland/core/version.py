@@ -128,13 +128,39 @@ RELEASES = [
 ]
 
 
+PRERELEASE_RE = re.compile(r"(?:[-_.]|^)(?:rc|alpha|beta|pre|preview|dev)[._-]?\d*(?:$|[._-])", re.I)
+
+
+def is_prerelease_tag(tag: str) -> bool:
+    """T12 R2: 识别预发布/测试构建标识（如 v1.10.0-rc.1 / -beta.1 / -alpha / -dev）；正式版不选中此类版本。"""
+    return bool(PRERELEASE_RE.search(str(tag or "").strip()))
+
+
+def version_tuple(tag: str) -> tuple[int, ...]:
+    """提取语义化版本数字元组（忽略 v 前缀与预发布后缀）；比较按数字逐段而非字符串。"""
+    m = re.search(r"(\d+(?:\.\d+)+)", str(tag or ""))
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def compare_versions(a: str, b: str) -> int:
+    """返回 -1/0/1：按数字版本元组比较（1.10.0 > 1.9.9；1.10.1 > 1.10.0；1.11.0 > 1.10.9）。"""
+    ta, tb = version_tuple(a), version_tuple(b)
+    if not ta or not tb:
+        return 0
+    n = max(len(ta), len(tb))
+    ta = ta + (0,) * (n - len(ta))
+    tb = tb + (0,) * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
 def is_newer_release(tag: str) -> bool:
-    """远端 Release tag 是否比当前版本新（支持日期 tag whisland-YYYY-MM-DD 与语义化版本）。"""
+    """远端 Release tag 是否比当前版本新（日期 tag 与语义化版本；预发布标识不视为正式可用新版）。"""
     tag = (tag or "").strip()
+    if is_prerelease_tag(tag):
+        return False
     m = re.search(r"(\d{4})-(\d{2})-(\d{2})", tag)
     if m:
         return m.group(0) > BUILD_DATE
-    nums = [int(x) for x in re.findall(r"\d+", tag)[:3]]
-    if len(nums) >= 3:
-        return tuple(nums[:3]) > tuple(int(x) for x in VERSION.split("."))
-    return False
+    return compare_versions(tag, VERSION) > 0

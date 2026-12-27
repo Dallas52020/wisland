@@ -955,7 +955,9 @@ class BallMountList(QtWidgets.QWidget):
         self._last_gp = QtCore.QPoint()
         self._drag_off = 0
         self._target_idx = 0
-        self._auto_timer = QtCore.QTimer(self, interval=16, timeout=self._auto_scroll_tick)
+        self._auto_timer = QtCore.QTimer(self)
+        self._auto_timer.setInterval(16)
+        self._auto_timer.timeout.connect(self._auto_scroll_tick)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         fids = [str(f) for f in (mounted or [])]
         for i, fid in enumerate(fids):
@@ -3568,6 +3570,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_dialog = None
         self._update_dialog_key = ""
         self._update_launching = False
+        self._update_verifying = False
         self.update_current_big = Label(f"当前版本：灵动小鲸 v{VERSION}", 17, W.DemiBold)
         self.update_build = Label(f"构建日期 {BUILD_DATE}", 11, level=3)
         self.update_env_label = Label("", 11, level=3)
@@ -3829,6 +3832,11 @@ class SettingsPanel(QtWidgets.QWidget):
             self._set_update_hint("仅提供 ZIP 压缩包或未提供安装程序时，请在发布页手动下载。")
             return
         state = updater.evaluate_state_for_release(self._update_release or {})
+        if state and state.get("_verify_unavailable"):
+            st_clean = {k: v for k, v in state.items() if k != "_verify_unavailable"}
+            self._update_state = st_clean
+            self._show_verify_unavailable_state(st_clean, str(state.get("_verify_unavailable") or ""))
+            return
         if state and str(state.get("tag") or "") == tag:
             status = str(state.get("status") or "")
             if status == "invalid_package":
@@ -3934,8 +3942,12 @@ class SettingsPanel(QtWidgets.QWidget):
             return
         if self._update_dialog_alive():
             return  # 单实例：已有安装确认弹窗等待用户处理
-        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
+        ok, reason, kind, st, _official = updater.verify_downloaded_package(
+            state, official_asset=self._update_asset, allow_fetch=False)
         if not ok:
+            if kind == "unavailable":
+                self._show_verify_unavailable_state(state, reason)
+                return
             self._mark_invalid_and_show(state, reason)
             return
         self._update_state = st
@@ -3948,6 +3960,24 @@ class SettingsPanel(QtWidgets.QWidget):
             self._set_update_hint("更新状态保存失败（" + cause + "）；本次会话不会重复弹出安装提示，重启后可能再次询问。\n"
                                   "安装包已保存在 data/updates，可点击「立即安装」或「稍后安装」。")
         self._show_install_dialog(stp)
+
+    def _show_verify_unavailable_state(self, state: dict, reason: str = ""):
+        """T12 R2: 无法从官方 Release 独立验证更新包时保留安装包与延后状态，提示稍后重试。"""
+        from ..core import updater
+        st = {k: v for k, v in dict(state or {}).items() if k != "_verify_unavailable"}
+        self._update_state = st
+        self._update_force_next = False
+        tag = str(st.get("tag") or self._update_tag or "")
+        size = int(st.get("size") or 0)
+        deferred = self._update_is_deferred(st)
+        self._set_update_status_color("暂时无法验证更新包，请稍后重试。", "#ff9f0a")
+        self._set_update_progress(
+            True, 1.0,
+            f"下载完成 · {st.get('installer_name') or ''} · {updater.fmt_size(size)} · 待官方 Release 重新验证")
+        self._set_update_actions(install=True, later=not deferred)
+        detail = str(reason or "").strip()
+        prefix = (detail + "\n") if detail else ""
+        self._set_update_hint(prefix + "已保留下载的安装包，延后安装状态不受影响；请检查网络后再次点击「立即安装」或「检查更新」重新验证。")
 
     def _show_invalid_package_state(self, state: dict, reason: str = ""):
         self._update_state = dict(state or {})
@@ -4011,6 +4041,7 @@ class SettingsPanel(QtWidgets.QWidget):
             force = bool(self._update_force_next)
         self._update_force_next = False
         self._update_launching = False
+        self._update_verifying = False
         self._update_downloading = True
         cancel = threading.Event()
         self._update_cancel = cancel
@@ -4155,19 +4186,49 @@ class SettingsPanel(QtWidgets.QWidget):
         if not self._update_is_official():
             self._show_manual_env_state(self._update_tag, self._get_update_env())
             return
-        if self._update_launching:
+        if self._update_launching or self._update_verifying:
             return
         state = self._update_state or {}
         if not state:
             state = updater.load_state()
         if not state:
             return
-        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
-        if not ok:
-            self._mark_invalid_and_show(state, reason)
+        self._update_verifying = True
+        self._set_update_status_color("正在验证更新包来源…", "#ff9f0a")
+        self._set_update_hint("正在向官方 GitHub Release 重新确认目标版本、安装包名称、大小及可信摘要…")
+        self._set_update_actions()
+        from ..core.bg import run_bg
+
+        def _done(res):
+            self._update_verifying = False
+            self._on_install_verify_done(state, res)
+
+        def _err(err):
+            self._update_verifying = False
+            self._on_install_verify_done(
+                state, (False, f"暂时无法验证更新包：{type(err).__name__}，请稍后重试", "unavailable", state, None))
+
+        run_bg(updater.verify_downloaded_package, state, None, True, 12.0, on_done=_done, on_error=_err)
+
+    def _on_install_verify_done(self, state: dict, res):
+        from ..core import updater
+        try:
+            ok, reason, kind, st, _official = res
+        except Exception:  # noqa: BLE001
+            ok, reason, kind, st = False, "暂时无法验证更新包，请稍后重试", "unavailable", state
+        if ok:
+            self._update_state = st
+            self._show_downloaded_state(st, prompt=False)
+            self._show_install_dialog(st)
             return
-        self._update_state = st
-        self._show_install_dialog(st)
+        if kind == "unavailable":
+            self._show_verify_unavailable_state(st or state, reason)
+            return
+        ok2, err2, st2 = updater.invalidate_package(reason, st or state, remove_file=True)
+        if not ok2:
+            self._notify_update_state_error(err2 or updater.LAST_STATE_ERROR)
+        self._update_state = st2
+        self._show_invalid_package_state(st2, reason)
 
     def _on_install_later(self):
         from ..core import updater
@@ -4197,11 +4258,7 @@ class SettingsPanel(QtWidgets.QWidget):
         if self._update_launching:
             return
         state = dict(state or self._update_state or {})
-        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
-        if not ok:
-            self._mark_invalid_and_show(state, reason)
-            return
-        state = st
+        state = {k: v for k, v in state.items() if k != "_verify_unavailable"}
         self._update_state = state
         self._update_launching = True
         res = self.cb.get("install_update", lambda p, t="": (False, "当前环境不支持自动安装"))(
@@ -4215,6 +4272,12 @@ class SettingsPanel(QtWidgets.QWidget):
             st2 = updater.load_state() or {}
             if str(st2.get("status") or "") == "invalid_package":
                 self._show_invalid_package_state(st2, str(st2.get("error") or msg2))
+                return
+            if str(msg2).startswith("暂时无法验证更新包"):
+                self._show_verify_unavailable_state(st2 if st2 else state, msg2)
+                return
+            if "请前往发布页手动更新" in str(msg2):
+                self._show_manual_env_state(self._update_tag, self._get_update_env())
                 return
             if str(st2.get("status") or "") != "install_failed":
                 _okf, _errf, st2 = updater.mark_install_failed(msg2, st2 or state)
@@ -4391,16 +4454,33 @@ class SettingsPanel(QtWidgets.QWidget):
         old = getattr(self, "_slide_group", None)
         cur_x, cur_op = direction * span, 0.0
         if old is not None:
-            old.stop()
+            self._slide_group = None
+            try:
+                old.stop()
+            except RuntimeError:
+                pass
             opage = getattr(old, "_page", None)
             oeff = getattr(old, "_eff", None)
             if opage is not None:
-                px = opage.pos().x()
-                if abs(px) > 0.5 and px * direction > 0:
-                    cur_x = float(px)
-                cur_op = oeff.opacity() if oeff is not None else 1.0
-                opage.setGraphicsEffect(None)
-                opage.move(0, 0)
+                try:
+                    px = opage.pos().x()
+                    if abs(px) > 0.5 and px * direction > 0:
+                        cur_x = float(px)
+                    cur_op = oeff.opacity() if oeff is not None else 1.0
+                    opage.setGraphicsEffect(None)
+                    opage.move(0, 0)
+                except RuntimeError:
+                    cur_op = 1.0
+            old._page = None
+            old._eff = None
+            try:
+                old.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                old.deleteLater()
+            except RuntimeError:
+                pass
         self.stack.setCurrentIndex(index)
         page = self.stack.widget(index)
         page.setGraphicsEffect(None)
@@ -4418,22 +4498,37 @@ class SettingsPanel(QtWidgets.QWidget):
         op.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
         op.setStartValue(cur_op)
         op.setEndValue(1.0)
-        group = QtCore.QParallelAnimationGroup(self)
+        group = QtCore.QParallelAnimationGroup()
         group.addAnimation(pos)
         group.addAnimation(op)
         group._page = page
         group._eff = eff
         self._slide_group = group
-        group.finished.connect(lambda: self._slide_finish(page, eff, done))
+        group.finished.connect(lambda g=group: self._slide_finish(page, eff, done, g))
         self.update()  # ANIM_GHOST: 动画帧连同顶层窗口重绘
         group.start()
 
-    def _slide_finish(self, page, eff, done=None):
+    def _slide_finish(self, page, eff, done=None, group=None):
         g = getattr(self, "_slide_group", None)
-        if g is not None and getattr(g, "_page", None) is page:
-            page.move(0, 0)
-            page.setGraphicsEffect(None)
-            self._slide_group = None
+        target = group if group is not None else g
+        if target is not None and getattr(target, "_page", None) is page:
+            try:
+                page.move(0, 0)
+                page.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+            if g is target:
+                self._slide_group = None
+            target._page = None
+            target._eff = None
+            try:
+                target.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                target.deleteLater()
+            except RuntimeError:
+                pass
         if done is not None:
             done()
 
