@@ -35,6 +35,52 @@ def _fmt_size(n) -> str:
     return f"{n:.1f}GB"
 
 
+def format_import_result(res: dict) -> str:
+    """T09: 统一批量加入反馈（成功/失败/跳过数量与首个原因；移动保留副本时明确提示原文件未移除）。"""
+    res = res or {}
+    added = len(res.get("added") or [])
+    errors = list(res.get("errors") or [])
+    warnings = list(res.get("warnings") or [])
+    failed = int(res.get("failed") or len(errors))
+    skipped = int(res.get("skipped_count") or len(res.get("skipped") or []))
+    copied_only = int(res.get("copied_only") or 0)
+    moved = int(res.get("moved") or 0)
+    action = str(res.get("action") or ("move" if (moved or copied_only) else "copy"))
+    if added <= 0:
+        if failed:
+            text = f"加入失败：{errors[0] if errors else '没有可加入的项目'}"
+            if failed > 1:
+                text += f"（共 {failed} 项未完成）"
+            if skipped:
+                text += f"，{skipped} 项已跳过"
+            return text
+        if skipped:
+            first = (res.get("skipped") or [""])[0]
+            return f"已跳过 {skipped} 项" + (f"：{first}" if first else "")
+        return ""
+    if action == "move":
+        text = f"已移动 {moved} 项" if moved else "未移动任何项"
+        if copied_only:
+            text += f"，{copied_only} 项文件已复制，原文件未能移除"
+        if failed:
+            text += f"，{failed} 项未完成"
+        if skipped:
+            text += f"，{skipped} 项已跳过"
+        if errors and not copied_only:
+            text += f"：{errors[0]}"
+        elif not moved and not copied_only and warnings:
+            text += f"：{warnings[0]}"
+        return text
+    text = f"已复制 {added} 项"
+    if failed:
+        text += f"，{failed} 项未完成"
+    if skipped:
+        text += f"，{skipped} 项已跳过"
+    if errors:
+        text += f"：{errors[0]}"
+    return text
+
+
 class StationCapsule(Hoverable):
     """3×7 横向胶囊按钮：图标 + 文字居中。"""
     def __init__(self, text: str, glyph: str = "", tip: str = "", parent=None):
@@ -100,11 +146,11 @@ class StationDropCard(QtWidgets.QWidget):
         p.setFont(ui_font(14, W.DemiBold))
         p.setPen(theme.text(0.92))
         p.drawText(QtCore.QRectF(r.x(), cy + 58, r.width(), 24), Qt.AlignmentFlag.AlignCenter,
-                   "把文件 / 图片 / 文本 / 链接拖到这里")
+                   "把文件 / 文件夹 / 图片 / 文本 / 链接拖到这里")
         p.setFont(ui_font(11.5))
         p.setPen(theme.text3())
         p.drawText(QtCore.QRectF(r.x(), cy + 86, r.width(), 20), Qt.AlignmentFlag.AlignCenter,
-                   "或点击上方「添加文件」「从剪贴板」 · 单文件需小于 2GB")
+                   "或点击上方「添加文件」「从剪贴板」 · 单文件与文件夹需小于 2GB")
 
 
 class StationCard(Hoverable):
@@ -124,12 +170,12 @@ class StationCard(Hoverable):
 
     def _file(self):
         p = self.service.file_path(self.item)
-        return p if p is not None and p.is_file() else None
+        return p if p is not None and p.exists() else None
 
     def _load_preview(self):
         kind = self.item.get("kind")
         path = self._file()
-        if kind == "image" and path is not None:
+        if kind == "image" and path is not None and path.is_file():
             reader = QtGui.QImageReader(str(path))
             sz = reader.size()
             if sz.isValid() and sz.width() > 0 and sz.height() > 0:
@@ -138,7 +184,7 @@ class StationCard(Hoverable):
             img = reader.read()
             if not img.isNull():
                 self._pm = QtGui.QPixmap.fromImage(img)
-        elif kind == "file" and path is not None:
+        elif kind in ("file", "folder") and path is not None:
             try:
                 ic = QtWidgets.QFileIconProvider().icon(QtCore.QFileInfo(str(path)))
                 if not ic.isNull():
@@ -148,7 +194,7 @@ class StationCard(Hoverable):
 
     def _title(self) -> str:
         kind = self.item.get("kind")
-        if kind in ("file", "image"):
+        if kind in ("file", "image", "folder"):
             return self.item.get("name") or "未命名"
         txt = " ".join((self.item.get("text") or "").split())
         return txt or self.item.get("name") or ""
@@ -159,6 +205,8 @@ class StationCard(Hoverable):
             return f"图片 · {_fmt_size(self.item.get('size'))}"
         if kind == "file":
             return f"文件 · {_fmt_size(self.item.get('size'))}"
+        if kind == "folder":
+            return f"文件夹 · {_fmt_size(self.item.get('size'))}"
         if kind == "link":
             return "链接"
         return f"文本 · {len(self.item.get('text') or '')}字"
@@ -206,7 +254,7 @@ class StationCard(Hoverable):
     def _drag_mime(self) -> QtCore.QMimeData | None:
         mime = QtCore.QMimeData()
         kind = self.item.get("kind")
-        if kind in ("file", "image"):
+        if kind in ("file", "image", "folder"):
             p = self._file()
             if p is None:
                 return None
@@ -276,7 +324,7 @@ class StationCard(Hoverable):
                                   Qt.TransformationMode.SmoothTransformation)
             p.drawPixmap(int(body.center().x() - img.width() / 2), int(body.center().y() - img.height() / 2), img)
             p.restore()
-        elif kind == "file" and self._pm is not None:
+        elif kind in ("file", "folder") and self._pm is not None:
             p.drawPixmap(int(body.center().x() - self._pm.width() / 2),
                          int(body.center().y() - self._pm.height() / 2), self._pm)
         elif kind == "text":
@@ -741,13 +789,9 @@ class FileStationPage(Page):
         run_bg(self.svc.add_paths, paths, move, on_done=self._on_add_done, on_error=self._on_add_err)
 
     def _on_add_done(self, res: dict):
-        added = res.get("added") or []
-        errors = res.get("errors") or []
-        if errors:
-            extra = f"（另有 {len(errors) - 1} 条失败）" if len(errors) > 1 else ""
-            self._notice(f"{errors[0]}{extra}", 3.4)
-        elif added:
-            self._notice(f"已加入 {len(added)} 项")
+        text = format_import_result(res or {})
+        if text:
+            self._notice(text, 3.8)
         self._refresh()
 
     def _on_add_err(self, err):
@@ -869,17 +913,17 @@ class FileStationPage(Page):
         kind = item.get("kind")
         mime = QtCore.QMimeData()
         try:
-            if kind in ("file", "image"):
+            if kind in ("file", "image", "folder"):
                 p = self.svc.file_path(item)
-                if p is None or not p.is_file():
+                if p is None or not p.exists():
                     self._notice("文件已不存在")
                     return
                 mime.setUrls([QtCore.QUrl.fromLocalFile(str(p))])
-                if kind == "image":
+                if kind == "image" and p.is_file():
                     img = QtGui.QImage(str(p))
                     if not img.isNull():
                         mime.setImageData(img)
-                else:
+                elif kind == "file":
                     mime.setText(str(p))
             else:
                 mime.setText(item.get("text") or "")
@@ -890,16 +934,16 @@ class FileStationPage(Page):
 
     def _open_item(self, item: dict):
         kind = item.get("kind")
-        if kind in ("file", "image"):
+        if kind in ("file", "image", "folder"):
             p = self.svc.file_path(item)
-            if p is not None and p.is_file():
+            if p is not None and p.exists():
                 QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(p)))
         elif kind == "link":
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(item.get("text") or ""))
 
     def _reveal_item(self, item: dict):
         p = self.svc.file_path(item)
-        if p is not None and p.is_file():
+        if p is not None and p.exists():
             QtCore.QProcess.startDetached("explorer.exe", ["/select,", os.path.normpath(str(p))])
 
     def _card_menu(self, iid: str):
@@ -911,10 +955,10 @@ class FileStationPage(Page):
         a = m.addAction("复制到剪贴板")
         a.triggered.connect(lambda: self._copy_item(iid))
         kind = item.get("kind")
-        if kind in ("file", "image", "link"):
+        if kind in ("file", "image", "folder", "link"):
             a = m.addAction("打开")
             a.triggered.connect(lambda item=item: self._open_item(item))
-        if kind in ("file", "image"):
+        if kind in ("file", "image", "folder"):
             a = m.addAction("打开所在文件夹")
             a.triggered.connect(lambda item=item: self._reveal_item(item))
         m.addSeparator()

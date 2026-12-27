@@ -20,7 +20,7 @@ from ctypes import wintypes
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ..core.config import cfg
+from ..core.config import cfg, station_drag_action
 from .anim import Spring, clamp, lerp, smooth
 from .compact import CompactView, FUNC_PAGES, island_edge_width
 from .glass import Backdrop, exclude_from_capture
@@ -1441,9 +1441,9 @@ class Island(QtWidgets.QWidget):
         return ""
 
     def _station_drop_action(self) -> QtCore.Qt.DropAction:
-        """STATION_DROP_ACTION: 读取设置页配置的拖入动作（copy / move）。"""
-        act = str(cfg.get("station.drag_action", "copy") or "copy").lower()
-        return QtCore.Qt.DropAction.MoveAction if act == "move" else QtCore.Qt.DropAction.CopyAction
+        """STATION_DROP_ACTION: 读取设置页配置的拖入动作（copy / move；非法值回退 copy）。"""
+        return (QtCore.Qt.DropAction.MoveAction if station_drag_action() == "move"
+                else QtCore.Qt.DropAction.CopyAction)
 
     def _apply_drop_action(self, ev, allow_move: bool = True):
         want = self._station_drop_action()
@@ -1624,7 +1624,7 @@ class Island(QtWidgets.QWidget):
         self._drop_auto = False
         self.locks.discard("drop")
         self._apply_drop_action(ev, allow_move=False)   # 返回 Copy 给拖动源，Move 由中转站入库逻辑完成，避免源端误删
-        move = self._station_drop_action() == QtCore.Qt.DropAction.MoveAction
+        move = station_drag_action() == "move"
         pg = self.page_by_key.get("station")
         if pg is not None:
             try:

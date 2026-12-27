@@ -18,7 +18,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .core import bg
 from .core.config import (CONFIG_PATH, DATA_DIR, ROOT, ball_add_mounted, ball_legacy_available_to_mounted,
                           ball_mounted_mirror, ball_move_mounted, ball_remove_mounted, ball_reorder_mounted,
-                          cfg, expand, normalize_ball_mounted)
+                          cfg, expand, normalize_ball_mounted, station_drag_action)
 from .core.version import VERSION
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -1283,7 +1283,7 @@ def main():
         "get_pet_border": lambda: bool(cfg.get("dev.pet_border", True)),
         "pet_border": lambda on: (cfg.set("dev.pet_border", bool(on)), _apply_dev_effects()),
         "grid_on": lambda on: (cfg.set("dev.grid_on", bool(on)), _apply_dev_effects()),
-        "get_station_action": lambda: str(cfg.get("station.drag_action", "copy") or "copy"),
+        "get_station_action": lambda: station_drag_action(),
         "station_action": lambda a: cfg.set("station.drag_action", "move" if a == "move" else "copy"),
         "get_ball_enabled": lambda: bool(cfg.get("island.ball_enabled", True)),
         "ball_enabled": set_ball_enabled,

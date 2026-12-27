@@ -1403,3 +1403,9 @@ class Config(QtCore.QObject):
 
 
 cfg = Config()
+
+
+def station_drag_action() -> str:
+    """STATION_DROP_ACTION: 归一化拖入中转站动作；仅 move 有效，非法/空/缺失字段安全回退 copy。"""
+    val = cfg.get("station.drag_action", "copy")
+    return "move" if str(val or "").strip().lower() == "move" else "copy"

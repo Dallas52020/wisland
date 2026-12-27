@@ -2704,16 +2704,52 @@ class SettingsPanel(QtWidgets.QWidget):
             rows.addWidget(t)
         box = QtWidgets.QWidget()
         box.setLayout(rows)
-        # STATION_DROP_ACTION: 拖入中转站动作（复制 / 移动）
+        # STATION_DROP_ACTION: 拖入中转站动作（复制 / 移动）；T09 统一标题与后果说明
         self.station_seg = Segmented(["复制", "移动"], height=28)
         _act = str(self.cb.get("get_station_action", lambda: "copy")() or "copy").lower()
+        _act = "move" if _act == "move" else "copy"
         self.station_seg.set_index(1 if _act == "move" else 0)
-        self.station_seg.changed.connect(
-            lambda i: self.cb.get("station_action", lambda a: None)("move" if i else "copy"))
+        self.station_seg.changed.connect(self._on_station_action_changed)
+        self.station_hint_copy = Label("复制：保留原文件，在中转站创建副本。", 11.5, level=2)
+        self.station_hint_move = Label("移动：将原文件移至中转站，原位置不再保留。", 11.5, level=3)
+        self._sync_station_action_hint(_act)
         # T02_MERGE_BALL: 灵动球入口/子页统一到一级分类「灵动球」，行为页不再保留重复入口
         return self._wrap(Label("交互与显示", 12, level=2), box,
-                          Label("拖入中转站动作", 12, level=2), self.station_seg,
-                          Label("复制：保留原文件；移动：会把原文件移入中转站", 11.5, level=3), None)
+                          Label("拖入中转站时", 12, level=2), self.station_seg,
+                          self.station_hint_copy, self.station_hint_move, None)
+
+    def _sync_station_action_hint(self, act: str):
+        """T09: 拖入动作说明随选择变化：选中移动时高亮“原位置不再保留”，选中复制时弱化移动说明。"""
+        move = str(act or "").lower() == "move"
+        try:
+            self.station_hint_copy.level = 3 if move else 2
+            self.station_hint_copy.set_color(None)
+            self.station_hint_copy.update()
+            self.station_hint_move.level = 1 if move else 3
+            self.station_hint_move.set_color(None)
+            self.station_hint_move.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_station_action_changed(self, i: int):
+        """T09: 保存拖入动作；失败时回退分段选择与说明，实际执行行为保持原值。"""
+        action = "move" if int(i) == 1 else "copy"
+        try:
+            cb = self.cb.get("station_action")
+            if callable(cb):
+                cb(action)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            real = str(self.cb.get("get_station_action", lambda: "copy")() or "copy").lower()
+            real = "move" if real == "move" else "copy"
+            try:
+                self.station_seg.set_index(1 if real == "move" else 0, emit=False)
+            except Exception:  # noqa: BLE001
+                pass
+            self._sync_station_action_hint(real)
+            return
+        self._sync_station_action_hint(action)
 
     # ---------- T02 灵动球：合并旧「功能挂载」与「行为 → 灵动球」 ----------
     # 顺序：总开关 → 已挂载 → 添加功能 → 切换方式 → 时钟与天气显示设置
@@ -4543,7 +4579,9 @@ class SettingsPanel(QtWidgets.QWidget):
             seg = getattr(self, "station_seg", None)
             if seg is not None:
                 act = str(_get("get_station_action", "copy") or "copy").lower()
+                act = "move" if act == "move" else "copy"
                 seg.set_index(1 if act == "move" else 0, emit=False)
+                self._sync_station_action_hint(act)
             # 7) 系统设置（记忆位置 / 开发者模式 / 预设状态）
             tr = getattr(self, "t_remember", None)
             if tr is not None:
