@@ -53,10 +53,13 @@ class HarnessBridge(QtCore.QObject):
         ok = False
         value = {}
         try:
-            raw = bytes(reply.readAll()).decode("utf-8", "ignore")
-            payload = json.loads(raw)
-            value = payload.get("value") or {}
-            ok = bool(payload.get("ok")) and bool(value.get("connected"))
+            if reply.isOpen() and reply.error() == QtNetwork.QNetworkReply.NetworkError.NoError:
+                raw = bytes(reply.readAll()).decode("utf-8", "ignore")
+                payload = json.loads(raw)
+                value = payload.get("value") or {}
+                ok = bool(payload.get("ok")) and bool(value.get("connected"))
+            else:
+                ok = False
         except Exception:  # noqa: BLE001
             ok = False
         finally:
