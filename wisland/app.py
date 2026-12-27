@@ -1062,19 +1062,17 @@ def main():
         QtCore.QTimer.singleShot(180, _do)
 
     def install_update(installer_path: str, tag: str = ""):
-        """UPDATE_INSTALL: 启动后台安装助手（等待本进程退出后静默覆盖安装并重启新版本），随后退出应用。"""
+        """UPDATE_INSTALL: 启动后台安装助手（等待本进程退出后静默覆盖安装并重启新版本）。
+
+        RC01: 本回调包含官方 Release 独立校验（最长 12 秒网络超时）、确认副本复制与实时 SHA-256，
+        必须在后台线程调用；退出应用与界面状态由设置面板在主线程收到结果后处理，避免阻塞灵动岛主线程。
+        """
         try:
             from .core import updater
             ok, msg = updater.launch_installer(installer_path, tag=tag)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             ok, msg = False, f"无法启动安装程序：{e}"
-        if ok:
-            def _quit_for_update():
-                app_inst = QtWidgets.QApplication.instance()
-                if app_inst is not None:
-                    app_inst.quit()
-            QtCore.QTimer.singleShot(450, _quit_for_update)
         return ok, msg
 
     reset_dialog_ref = [None]
@@ -1933,6 +1931,7 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
         harness.stop()
+        bg.shutdown()
         if sys.platform == "win32":
             try:
                 import ctypes

@@ -4261,35 +4261,66 @@ class SettingsPanel(QtWidgets.QWidget):
         state = {k: v for k, v in state.items() if k != "_verify_unavailable"}
         self._update_state = state
         self._update_launching = True
-        res = self.cb.get("install_update", lambda p, t="": (False, "当前环境不支持自动安装"))(
-            str(state.get("file_path") or ""), str(state.get("tag") or ""))
-        if isinstance(res, (tuple, list)) and len(res) == 2:
-            ok2, msg2 = bool(res[0]), str(res[1])
-        else:
-            ok2, msg2 = bool(res), "无法启动安装程序"
-        if not ok2:
-            self._update_launching = False
-            st2 = updater.load_state() or {}
-            if str(st2.get("status") or "") == "invalid_package":
-                self._show_invalid_package_state(st2, str(st2.get("error") or msg2))
-                return
-            if str(msg2).startswith("暂时无法验证更新包"):
-                self._show_verify_unavailable_state(st2 if st2 else state, msg2)
-                return
-            if "请前往发布页手动更新" in str(msg2):
-                self._show_manual_env_state(self._update_tag, self._get_update_env())
-                return
-            if str(st2.get("status") or "") != "install_failed":
-                _okf, _errf, st2 = updater.mark_install_failed(msg2, st2 or state)
-            self._update_state = st2
-            self._show_install_failed_state(st2)
-            self._set_update_hint("安装失败：" + msg2 + "。安装包仍保留在 data/updates，可点击「重试安装」重试，"
-                                  "或点「打开发布页」手动下载安装程序。")
-            return
-        self._set_update_status_color("正在退出并启动安装程序，请稍候…", "#ff9f0a")
-        self._set_update_progress(True, 1.0, "正在启动安装程序…")
+        self._set_update_status_color("正在验证更新包来源并准备安装…", "#ff9f0a")
+        self._set_update_hint("正在独立向官方 GitHub Release 确认安装包，并准备已确认副本；期间可继续使用灵动岛。")
         self._set_update_actions()
-        self._set_update_hint("安装完成后会自动启动新版本；如未自动启动，请手动打开灵动小鲸。")
+        from ..core.bg import run_bg
+        cb = self.cb.get("install_update", lambda p, t="": (False, "当前环境不支持自动安装"))
+        path = str(state.get("file_path") or "")
+        tag = str(state.get("tag") or "")
+
+        def _done(res):
+            self._on_install_update_done(state, res)
+
+        def _err(err):
+            self._on_install_update_done(state, (False, f"无法启动安装程序：{err}"))
+
+        run_bg(cb, path, tag, on_done=_done, on_error=_err)
+
+    def _on_install_update_done(self, state: dict, res):
+        from ..core import updater
+        ok2, msg2 = False, "无法启动安装程序"
+        try:
+            if isinstance(res, (tuple, list)) and len(res) == 2:
+                ok2, msg2 = bool(res[0]), str(res[1])
+            else:
+                ok2, msg2 = bool(res), "无法启动安装程序"
+            if not ok2:
+                self._update_launching = False
+                st2 = updater.load_state() or {}
+                if str(st2.get("status") or "") == "invalid_package":
+                    self._show_invalid_package_state(st2, str(st2.get("error") or msg2))
+                    return
+                if str(msg2).startswith("暂时无法验证更新包"):
+                    self._show_verify_unavailable_state(st2 if st2 else state, msg2)
+                    return
+                if "请前往发布页手动更新" in str(msg2):
+                    self._show_manual_env_state(self._update_tag, self._get_update_env())
+                    return
+                if str(st2.get("status") or "") != "install_failed":
+                    _okf, _errf, st2 = updater.mark_install_failed(msg2, st2 or state)
+                self._update_state = st2
+                self._show_install_failed_state(st2)
+                self._set_update_hint("安装失败：" + msg2 + "。安装包仍保留在 data/updates，可点击「重试安装」重试，"
+                                      "或点「打开发布页」手动下载安装程序。")
+                return
+            self._set_update_status_color("正在退出并启动安装程序，请稍候…", "#ff9f0a")
+            self._set_update_progress(True, 1.0, "正在启动安装程序…")
+            self._set_update_actions()
+            self._set_update_hint("安装完成后会自动启动新版本；如未自动启动，请手动打开灵动小鲸。")
+
+            def _quit_for_update():
+                app_inst = QtWidgets.QApplication.instance()
+                if app_inst is not None:
+                    app_inst.quit()
+
+            QtCore.QTimer.singleShot(450, _quit_for_update)
+        except RuntimeError:
+            # 面板在后台校验/准备期间已被销毁：仍允许安装成功时正常退出应用
+            if ok2:
+                app_inst = QtWidgets.QApplication.instance()
+                if app_inst is not None:
+                    QtCore.QTimer.singleShot(450, app_inst.quit)
 
     def _on_update_fail(self, err):
         self._update_busy = False
