@@ -571,12 +571,17 @@ def main():
             ctx.stocks.stop()
 
     def set_page_enabled(key, enabled):
-        hidden = list(cfg.get("island.hidden_pages") or [])
-        if enabled:
-            hidden = [k for k in hidden if k != key]
-        elif key not in hidden:
-            hidden.append(key)
-        cfg.set("island.hidden_pages", hidden)
+        key = str(key or "")
+        # T04_HOME_ALWAYS: 主页始终显示，不接受隐藏；写入前始终剔除 home
+        hidden = [k for k in (cfg.get("island.hidden_pages") or []) if k != "home"]
+        if key != "home":
+            if enabled:
+                hidden = [k for k in hidden if k != key]
+            elif key not in hidden:
+                hidden.append(key)
+        if hidden != list(cfg.get("island.hidden_pages") or []) or any(
+                k == "home" for k in (cfg.get("island.hidden_pages") or [])):
+            cfg.set("island.hidden_pages", hidden)
         if key == "stock":
             apply_pages()
         else:

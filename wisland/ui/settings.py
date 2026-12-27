@@ -497,30 +497,38 @@ class ClockBallPicker(QtWidgets.QWidget):
 
 
 class PageSortRow(QtWidgets.QWidget, Themed):
-    """PAGE_SORT: 功能中心排序行——普通态为开关行，排序态左侧出现拖动点并支持按住拖动。"""
+    """PAGE_SORT: 功能中心排序行——普通态为开关行，排序态左侧出现拖动点并支持按住拖动。
+    T04_HOME_ALWAYS: 主页行不提供显隐开关，仅显示不可交互的「始终显示」文字标识。"""
     toggled = QtCore.Signal(str, bool)
     drag_press = QtCore.Signal(object, QtCore.QPoint)
     drag_move = QtCore.Signal(object, QtCore.QPoint)
     drag_release = QtCore.Signal(object)
+    FIXED_LABEL = "始终显示"
 
     def __init__(self, key: str, title: str, on: bool, parent=None):
         super().__init__(parent)
         self.key = key
         self.title = title
+        self.fixed_on = (str(key) == "home")
         self.sorting = False
         self.dragging = False
         self._hover = False
-        self.toggle = Toggle(title, on, self)
-        self.toggle.setMinimumWidth(0)
-        self.toggle.setMaximumWidth(16777215)
-        self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                  QtWidgets.QSizePolicy.Policy.Fixed)
-        self.toggle.changed.connect(lambda v: self.toggled.emit(self.key, v))
+        self.toggle = None
+        if not self.fixed_on:
+            self.toggle = Toggle(title, on, self)
+            self.toggle.setMinimumWidth(0)
+            self.toggle.setMaximumWidth(16777215)
+            self.toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                      QtWidgets.QSizePolicy.Policy.Fixed)
+            self.toggle.changed.connect(lambda v: self.toggled.emit(self.key, v))
         self.setFixedHeight(32)
         self.setMouseTracking(True)
         self._hook_theme()
 
     def _relayout(self):
+        if self.toggle is None:
+            self.update()
+            return
         off = 28 if self.sorting else 0
         self.toggle.setGeometry(off, 2, max(10, self.width() - off), 28)
 
@@ -530,18 +538,21 @@ class PageSortRow(QtWidgets.QWidget, Themed):
 
     def set_sorting(self, on: bool):
         self.sorting = bool(on)
-        self.toggle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, bool(on))
+        if self.toggle is not None:
+            self.toggle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, bool(on))
         self.setCursor(QtCore.Qt.CursorShape.OpenHandCursor if on else QtCore.Qt.CursorShape.ArrowCursor)
         self._relayout()
         self.update()
 
     def enterEvent(self, e):
         self._hover = True
-        self.update()
+        if self.sorting or self.fixed_on:
+            self.update()
 
     def leaveEvent(self, e):
         self._hover = False
-        self.update()
+        if self.sorting or self.fixed_on:
+            self.update()
 
     def mousePressEvent(self, e):
         if self.sorting and e.button() == QtCore.Qt.MouseButton.LeftButton:
@@ -566,21 +577,32 @@ class PageSortRow(QtWidgets.QWidget, Themed):
         super().mouseReleaseEvent(e)
 
     def paintEvent(self, e):
-        if not self.sorting:
+        if not self.sorting and not self.fixed_on:
             return
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        if self._hover or self.dragging:
+        if self.sorting and (self._hover or self.dragging):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.hover() if not self.dragging else theme.card(1.6))
             p.drawRoundedRect(r, 10, 10)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.text(0.82 if self.dragging else 0.42))
-        cx = r.x() + 13
-        cy = r.center().y()
-        for dy in (-5.0, 0.0, 5.0):
-            for dx in (-2.5, 2.5):
-                p.drawEllipse(QtCore.QPointF(cx + dx, cy + dy), 1.35, 1.35)
+        if self.sorting:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.text(0.82 if self.dragging else 0.42))
+            cx = r.x() + 13
+            cy = r.center().y()
+            for dy in (-5.0, 0.0, 5.0):
+                for dx in (-2.5, 2.5):
+                    p.drawEllipse(QtCore.QPointF(cx + dx, cy + dy), 1.35, 1.35)
+        if self.fixed_on:
+            off = 28 if self.sorting else 0
+            p.setFont(ui_font(12))
+            p.setPen(theme.text(0.9))
+            p.drawText(QtCore.QRectF(r.x() + 10 + off, r.y(), r.width() - 106 - off, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
+            p.setFont(ui_font(11.5, W.Normal))
+            p.setPen(theme.text(0.55 if self.sorting else 0.45))
+            p.drawText(QtCore.QRectF(r.x(), r.y(), r.width() - 12, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self.FIXED_LABEL)
 
 
 class PageSortList(QtWidgets.QWidget):
@@ -616,7 +638,7 @@ class PageSortList(QtWidgets.QWidget):
             cb(key, on)
 
     def toggles(self) -> dict[str, Toggle]:
-        return {r.key: r.toggle for r in self.rows}
+        return {r.key: r.toggle for r in self.rows if r.toggle is not None}
 
     def _slot_y(self, i: int) -> int:
         return i * self.PITCH
@@ -3526,13 +3548,23 @@ class SettingsPanel(QtWidgets.QWidget):
             self.playlist_info.setText("未设置")
             return
         name = os.path.basename(os.path.normpath(d)) or d
+        if not os.path.isdir(d):
+            self.playlist_info.setText(f"{name} · 路径失效或不存在")
+            return
         self.playlist_info.setText(f"{name} · {self._audio_count(d)} 首")
 
     def _choose_playlist(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择音乐文件夹", self._playlist_dir())
         if not d:
             return
-        self.cb.get("set_playlist_dir", lambda p: None)(d)
+        if not os.path.isdir(d):
+            self._refresh_playlist()
+            return
+        try:
+            self.cb.get("set_playlist_dir", lambda p: None)(d)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
         self._refresh_playlist()
 
     # ---------- 外观 ----------

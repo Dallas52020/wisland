@@ -700,7 +700,8 @@ class Island(QtWidgets.QWidget):
             self.locks.add("pin")
 
     def refresh_pages(self):
-        hidden = cfg.get("island.hidden_pages") or []
+        # T04_HOME_ALWAYS: 主页始终保留在导航中（即使配置里混入 home 也不隐藏）
+        hidden = [k for k in (cfg.get("island.hidden_pages") or []) if k != "home"]
         items = [(pg.key, pg.glyph, pg.title) for pg in self.pages if pg.key == "home" or pg.key not in hidden]
         current = self._page_key if any(key == self._page_key for key, _, _ in items) else "home"
         self.nav.set_items(items, current)
