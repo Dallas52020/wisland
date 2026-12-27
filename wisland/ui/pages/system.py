@@ -191,11 +191,15 @@ class ControlsPage(Page):
                     except Exception:  # noqa: BLE001
                         pass
         if ver < 3:
-            cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
-            cfg.set("controls.layout_ver", 3, save=not bool(getattr(cfg, "load_error", "")))
+            # T07R2_CORRUPT_GUARD: 启动初始化/页面状态自动写入；配置读取异常时仅内存更新不写盘
+            with cfg.auto_write():
+                cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()}, save=False)
+                cfg.set("controls.layout_ver", 3, save=True)
 
     def _save_layout(self):
-        cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()})
+        # T07R2_CORRUPT_GUARD: 页面布局状态属于后台自动写入，不触发创建新配置确认
+        with cfg.auto_write():
+            cfg.set("controls.layout", {k: list(v) for k, v in self._pos.items()})
 
     def _span(self, key: str) -> tuple[int, int]:
         uc, ur = self.CTL_SPEC[key]

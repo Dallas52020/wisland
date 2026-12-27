@@ -2,6 +2,7 @@
 """配置：项目根目录下的 config.json，缺省值见 DEFAULTS。点号路径读写：cfg.get("weather.city")。"""
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import math
@@ -72,6 +73,10 @@ BALL_ALLOWED = {"clock", "weather", "date", "music"}
 WEATHER_ITEMS_ALLOWED = {"aqi", "humidity", "rain", "temp", "uv", "wind"}
 HOTKEY_PREFIX = "apps.restore_hotkey."
 HOTKEY_SECTION = "restore_hotkey"
+
+
+class ConfigWriteBlocked(Exception):
+    """T07R2_CORRUPT_GUARD: 配置文件处于读取异常保护状态时，禁止直接改写原文件。"""
 
 DEFAULTS: dict = {
     "island": {
@@ -825,12 +830,122 @@ class Config(QtCore.QObject):
         super().__init__()
         self._lock = threading.RLock()
         self.load_error = ""
+        self.load_error_kind = ""   # T07R2_CORRUPT_GUARD: corrupt / read_error / migrate_write / create_default / ""
         self.last_backup = ""
         self.last_migration: dict = {}
         self.data: dict = copy.deepcopy(DEFAULTS)
         # T03_PREVIEW_LAYER: 预览值只在内存生效，保存时写回持久化快照，避免被其他保存操作误写盘
         self._previews: dict[str, tuple[bool, object]] = {}
+        # T07R2_CORRUPT_GUARD: 读取异常保护状态（仅“原文件存在但无法读取/解析”时进入；重载失败/迁移写入失败不进入）
+        self.corrupt_protected = False
+        self.corrupt_backup = ""
+        self.corrupt_backup_ok = False
+        self.on_write_blocked = None          # callable(op: dict) —— 用户主动修改被暂存时通知界面弹确认
+        self._corrupt_raw = b""
+        self._protected_snapshot: dict | None = None
+        self._auto_depth = 0
+        self._force_write = False
         self.load()
+
+    # ---------- T07R2_CORRUPT_GUARD: 保护状态 / 自动写入 / 确认与取消 ----------
+    def is_write_protected(self) -> bool:
+        return bool(self.corrupt_protected and not self._force_write)
+
+    @contextlib.contextmanager
+    def auto_write(self):
+        """后台自动写入（启动初始化/窗口位置/页面状态/定时保存等）：保护状态下仅更新内存、不写盘、不弹确认。"""
+        self._auto_depth += 1
+        try:
+            yield
+        finally:
+            self._auto_depth = max(0, self._auto_depth - 1)
+
+    def _capture_protected_snapshot(self):
+        with self._lock:
+            if self._protected_snapshot is None:
+                # 使用持久化快照（排除滑块拖动等未提交预览值），取消时恢复到真正已保存的状态
+                self._protected_snapshot = self._persisted_snapshot()
+
+    def _notify_write_blocked(self, op: dict | None = None):
+        cb = self.on_write_blocked
+        if callable(cb):
+            try:
+                cb(dict(op or {"op": "set"}))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def verify_or_repair_corrupt_backup(self) -> bool:
+        """校验损坏原文件的独立备份可读取且内容一致；不存在/不一致时尝试重建。"""
+        with self._lock:
+            raw = self._corrupt_raw
+            if not raw:
+                self.corrupt_backup_ok = False
+                return False
+            if self._readable_backup(self.corrupt_backup, raw):
+                self.corrupt_backup_ok = True
+                return True
+            bpath = self._backup_corrupt(raw)
+            ok = self._readable_backup(bpath, raw) if bpath else False
+            self.corrupt_backup = bpath if ok else ""
+            self.corrupt_backup_ok = ok
+            return ok
+
+    def confirm_new_config(self) -> tuple[bool, str]:
+        """用户确认“创建新配置”：先验证/补建备份，再原子写入当前内存配置并解除保护。失败保留原文件。"""
+        with self._lock:
+            if not self.corrupt_protected:
+                return True, ""
+            raw = self._corrupt_raw
+            if raw:
+                if not self.verify_or_repair_corrupt_backup():
+                    return False, "未能保留原配置文件备份，已取消写入并保留原文件"
+            elif self.load_error_kind != "corrupt":
+                # 读取失败（权限/IO）且无法取得原内容：不覆盖未知原文件
+                return False, "原配置文件无法读取且无法备份，已取消写入并保留原文件"
+            data = self._persisted_snapshot()
+            try:
+                self._write_json_atomic(data)
+            except Exception as e:  # noqa: BLE001
+                return False, f"新配置写入失败，已保留原文件：{e}"
+            backup_ok = bool(self.corrupt_backup_ok)
+            backup_path = self.corrupt_backup
+            self.corrupt_protected = False
+            self._corrupt_raw = b""
+            self._protected_snapshot = None
+            self.load_error = ""
+            self.load_error_kind = ""
+            # 保留本次已校验的备份路径供界面提示使用；corrupt_backup_ok 复位
+            self.corrupt_backup = backup_path if backup_ok else ""
+            self.corrupt_backup_ok = False
+            if backup_ok and backup_path:
+                self.last_backup = backup_path
+            self.last_migration = {}
+            return True, ""
+
+    def cancel_protected_changes(self):
+        """用户取消创建新配置：恢复保护期间暂存的内存修改与预览，原文件保持不变，保护继续生效。"""
+        with self._lock:
+            if self._protected_snapshot is not None:
+                self.data = self._protected_snapshot
+                self._protected_snapshot = None
+            self._previews.clear()
+
+    def _clear_corrupt_state(self):
+        self.corrupt_protected = False
+        self.corrupt_backup = ""
+        self.corrupt_backup_ok = False
+        self._corrupt_raw = b""
+        self._protected_snapshot = None
+
+    @staticmethod
+    def _readable_backup(path: str, raw: bytes) -> bool:
+        if not path or not raw:
+            return False
+        try:
+            p = Path(path)
+            return p.is_file() and p.read_bytes() == raw
+        except OSError:
+            return False
 
     # ---------- 备份 / 原子写入 ----------
     def _backup_dir(self) -> Path:
@@ -858,7 +973,7 @@ class Config(QtCore.QObject):
         return p
 
     def _backup_corrupt(self, raw: bytes) -> str:
-        """损坏配置另存备份（相同内容不重复写），不直接丢弃。"""
+        """损坏配置另存独立备份（相同内容不重复写），写后回读校验；失败返回空串。"""
         if not raw:
             return ""
         try:
@@ -870,7 +985,8 @@ class Config(QtCore.QObject):
                             return str(p)
                     except OSError:
                         pass
-            return str(self._write_backup("config_corrupt", raw))
+            out = str(self._write_backup("config_corrupt", raw))
+            return out if self._readable_backup(out, raw) else ""
         except Exception:  # noqa: BLE001
             return ""
 
@@ -892,8 +1008,13 @@ class Config(QtCore.QObject):
 
     # ---------- 加载 / 保存 ----------
     def load(self) -> bool:
-        """读取并校验/迁移配置。返回是否成功；失败时保留上次有效内存配置与原文件，原因见 load_error。"""
+        """读取并校验/迁移配置。返回是否成功；失败时保留上次有效内存配置与原文件，原因见 load_error。
+
+        T07R2_CORRUPT_GUARD: 仅当“原文件存在但无法读取/解析”时进入保护状态（corrupt_protected）；
+        重载失败、迁移写入失败、创建默认配置失败只记录 load_error 与 load_error_kind，不进入永久保护。
+        """
         self.load_error = ""
+        self.load_error_kind = ""
         self.last_backup = ""
         path = Path(CONFIG_PATH)
         if not path.exists():
@@ -906,22 +1027,45 @@ class Config(QtCore.QObject):
             except Exception as e:  # noqa: BLE001
                 msg = f"创建默认配置失败：{e}"
                 self.load_error = msg
+                self.load_error_kind = "create_default"
                 report["error"] = msg
+                self._clear_corrupt_state()
                 return False
+            self._clear_corrupt_state()
             return True
         raw = b""
+        read_err = None
+        parse_err = None
         try:
             raw = path.read_bytes()
-            user = json.loads(raw.decode("utf-8-sig"))
-            if not isinstance(user, dict):
-                raise ValueError("配置根节点不是 JSON 对象")
         except Exception as e:  # noqa: BLE001
+            read_err = e
+        if read_err is None:
+            try:
+                user = json.loads(raw.decode("utf-8-sig"))
+                if not isinstance(user, dict):
+                    raise ValueError("配置根节点不是 JSON 对象")
+            except Exception as e:  # noqa: BLE001
+                parse_err = e
+        if read_err is not None or parse_err is not None:
+            e = read_err if read_err is not None else parse_err
+            kind = "read_error" if read_err is not None else "corrupt"
             bpath = self._backup_corrupt(raw)
+            backup_ok = bool(bpath) and self._readable_backup(bpath, raw)
             msg = f"配置读取失败：{e}"
-            if bpath:
+            if backup_ok:
                 msg += f"（原文件已备份到 {bpath}）"
+            elif raw:
+                msg += "（原文件备份失败）"
             self.load_error = msg
-            self.last_migration = {"source": "load", "error": msg, "backup": bpath}
+            self.load_error_kind = kind
+            self.corrupt_protected = True
+            self.corrupt_backup = bpath if backup_ok else ""
+            self.corrupt_backup_ok = backup_ok
+            self._corrupt_raw = raw
+            self._protected_snapshot = None
+            self.last_migration = {"source": "load", "error": msg, "backup": self.corrupt_backup, "kind": kind,
+                                   "onboarding_origin": "error"}
             # 不覆盖内存中的上次有效配置；损坏原文件保留在原位（备份另存）
             return False
         candidate, report = validate_and_migrate(user, source="load")
@@ -935,10 +1079,14 @@ class Config(QtCore.QObject):
             except Exception as e:  # noqa: BLE001
                 msg = f"配置迁移写入失败：{e}；已保留原配置"
                 self.load_error = msg
+                self.load_error_kind = "migrate_write"
                 report["error"] = msg
+                # 原文件可读且有效，不进入损坏保护（避免仅凭 load_error 永久锁定）
+                self._clear_corrupt_state()
                 return False
         self.data = candidate
         self._previews.clear()
+        self._clear_corrupt_state()   # 原配置已修复并成功加载：自动解除保护
         return True
 
     # ---------- T03_PREVIEW_LAYER: 预览层 ----------
@@ -1016,6 +1164,8 @@ class Config(QtCore.QObject):
 
     def save(self):
         with self._lock:
+            if self.corrupt_protected and not self._force_write:
+                return   # T07R2_CORRUPT_GUARD: 保护状态下禁止后台/退出等任何写盘覆盖损坏原文件
             text = self._serialize(self._persisted_snapshot())
         tmp = CONFIG_PATH.with_suffix(".tmp")
         try:
@@ -1039,6 +1189,9 @@ class Config(QtCore.QObject):
 
     def set(self, key: str, value, save: bool = True):
         with self._lock:
+            protected = bool(save) and self.is_write_protected() and self._auto_depth <= 0
+            if protected:
+                self._capture_protected_snapshot()
             parts = key.split(".")
             section = parts[0]
             had_section = section in self.data
@@ -1053,6 +1206,10 @@ class Config(QtCore.QObject):
                 cur = cur[part]
             cur[parts[-1]] = value
             if save:
+                if protected:
+                    # T07R2_CORRUPT_GUARD: 用户主动修改先暂存内存并请求确认，不写盘
+                    self._notify_write_blocked({"op": "set", "key": key})
+                    return
                 try:
                     self.save()
                 except Exception:
@@ -1069,6 +1226,9 @@ class Config(QtCore.QObject):
         if not values:
             return False
         with self._lock:
+            protected = bool(save) and self.is_write_protected() and self._auto_depth <= 0
+            if protected:
+                self._capture_protected_snapshot()
             old_data = copy.deepcopy(self.data)
             old_previews = dict(self._previews)
             if save:
@@ -1077,6 +1237,9 @@ class Config(QtCore.QObject):
             for key, value in values.items():
                 self._put_into(self.data, str(key).split("."), copy.deepcopy(value))
             if save:
+                if protected:
+                    self._notify_write_blocked({"op": "set_many", "keys": [str(k) for k in values]})
+                    return True
                 try:
                     self.save()
                 except Exception:
@@ -1089,6 +1252,9 @@ class Config(QtCore.QObject):
         """T01_DEV_RECORD: 记录用户主动开启/关闭开发者模式，供旧配置迁移与预设导入判断。"""
         on = bool(on)
         with self._lock:
+            protected = self.is_write_protected() and self._auto_depth <= 0
+            if protected:
+                self._capture_protected_snapshot()
             old = copy.deepcopy(self.data)
             dev = self.data.setdefault("dev", {})
             if not isinstance(dev, dict):
@@ -1101,6 +1267,9 @@ class Config(QtCore.QObject):
             dev["enabled"] = on
             meta["dev_enabled_by_user"] = on
             meta["schema_version"] = CONFIG_SCHEMA_VERSION
+            if protected:
+                self._notify_write_blocked({"op": "set_dev_enabled", "value": on})
+                return
             try:
                 self.save()
             except Exception:
@@ -1108,27 +1277,39 @@ class Config(QtCore.QObject):
                 raise
 
     def needs_onboarding(self) -> bool:
-        """ONBOARDING: 未完成首次引导、配置被清除、重置设置或升级到新版本时都需要（重新）进入引导。"""
+        """ONBOARDING: 未完成首次引导、配置被清除、重置设置或升级到新版本时需要（重新）进入引导。
+        T07R2_CORRUPT_GUARD: 配置读取/迁移异常时暂缓自动引导，不因失败/保护状态误触发引导。"""
+        if self.corrupt_protected or self.load_error_kind in ("corrupt", "read_error", "migrate_write", "create_default"):
+            return False
         ob = self.get("onboarding")
         if not isinstance(ob, dict) or not ob.get("completed", False):
             return True
         return str(ob.get("version") or "") != VERSION
 
     def finish_onboarding(self, values: dict | None = None, skipped: bool = False):
-        """ONBOARDING: 写入引导选择与「已完成首次引导」状态。"""
-        if values:
-            for key, value in values.items():
-                self.set(key, value, save=False)
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        self.set("onboarding.completed", True, save=False)
-        self.set("onboarding.skipped", bool(skipped), save=False)
-        self.set("onboarding.version", VERSION, save=False)
-        self.set("onboarding.completed_at", ts, save=False)
-        self.save()
+        """ONBOARDING: 写入引导选择与「已完成首次引导」状态；保护状态下仅暂存内存并请求确认。"""
+        with self._lock:
+            protected = self.is_write_protected() and self._auto_depth <= 0
+            if protected and self._protected_snapshot is None:
+                self._capture_protected_snapshot()
+            if values:
+                for key, value in values.items():
+                    self.set(key, value, save=False)
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            self.set("onboarding.completed", True, save=False)
+            self.set("onboarding.skipped", bool(skipped), save=False)
+            self.set("onboarding.version", VERSION, save=False)
+            self.set("onboarding.completed_at", ts, save=False)
+            if protected:
+                self._notify_write_blocked({"op": "finish_onboarding", "skipped": bool(skipped)})
+                return
+            self.save()
 
     def reset_defaults(self):
         """SETTING_RESET: 写前备份 → 恢复全部默认设置 → 失败恢复原配置；不删除 data/ 与用户数据目录。"""
         with self._lock:
+            if self.is_write_protected():
+                raise ConfigWriteBlocked("配置文件读取异常，请先确认创建新配置")
             old = copy.deepcopy(self.data)
         if CONFIG_PATH.exists():
             try:
@@ -1150,6 +1331,8 @@ class Config(QtCore.QObject):
     def replace_data(self, data: dict, backup: bool = True, source: str = "preset"):
         """PRESET_IMPORT: 校验/迁移候选配置 →（可选）写前备份 → 原子替换；写入失败恢复内存旧配置并抛出异常。"""
         with self._lock:
+            if self.is_write_protected():
+                raise ConfigWriteBlocked("配置文件读取异常，请先确认创建新配置")
             prev = copy.deepcopy(self.data)
         prev_meta = prev.get("config_meta") if isinstance(prev, dict) and isinstance(prev.get("config_meta"), dict) else None
         candidate, report = validate_and_migrate(copy.deepcopy(data), source=source, prev_meta=prev_meta)

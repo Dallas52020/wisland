@@ -368,7 +368,8 @@ def main():
         ok = True
         if updates:
             try:
-                cfg.set_many(updates, save=True)
+                with cfg.auto_write():   # T07R2: 载入规范化/镜像补齐属于自动写入
+                    cfg.set_many(updates, save=True)
             except Exception as exc:  # noqa: BLE001
                 traceback.print_exc()
                 ok = False
@@ -552,7 +553,8 @@ def main():
                 new_cur = compact.current_func_id()
                 if new_cur and new_cur != old_cur:
                     try:
-                        cfg.set_many({"island.ball_current": new_cur}, save=True)
+                        with cfg.auto_write():   # T07R2: 浏览时滚轮切换当前灵动球属于页面状态
+                            cfg.set_many({"island.ball_current": new_cur}, save=True)
                     except Exception as exc:  # noqa: BLE001
                         traceback.print_exc()
                         _ball_refresh_runtime()
@@ -565,7 +567,8 @@ def main():
                 island._kick()
             return
         v = compact.cycle_view(d)
-        cfg.set("island.compact_view", v)
+        with cfg.auto_write():   # T07R2: 滚轮切换收起态视图属于浏览态页面状态
+            cfg.set("island.compact_view", v)
         island._kick()
     island.wheel_compact.connect(on_wheel)
     ctx.brightness.changed.connect(P["ctl"].set_brightness)
@@ -729,6 +732,20 @@ def main():
         except Exception:  # noqa: BLE001
             pass
 
+    def _ensure_playlist_folder(target: str):
+        """T07R2_MUSIC_ROLLBACK: 以播放器实际加载目录为准同步音乐来源。
+
+        实际目录与目标一致时不打断播放；不一致（如重载/回滚后配置值与实际播放器不同）时恢复加载。
+        不使用“新旧配置值比较”，避免回滚时 A==A 而跳过已被加载成 B 的播放器恢复。
+        """
+        lp = ctx.local_player
+        try:
+            if lp.is_folder_loaded(target):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        lp.load_folder(str(target or ""))
+
     def _apply_runtime_from_cfg(prev_playlist: str | None = None):
         """T07_RELOAD: 将当前内存配置统一同步到灵动岛/页面/主题/主页/音乐来源/开发者调试效果等运行态（不写盘）。"""
         _apply_page_order()
@@ -755,8 +772,7 @@ def main():
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         new_pl = str(cfg.get("media.playlist_dir", "") or "")
-        if prev_playlist is not None and new_pl != prev_playlist:
-            ctx.local_player.load_folder(new_pl)
+        _ensure_playlist_folder(new_pl)
         _apply_dev_effects()
         island._kick()
         island.update()
@@ -776,13 +792,15 @@ def main():
 
     def reload_cfg():
         # T01_RELOAD_TX + T07_RELOAD: 校验/迁移失败或同步失败时保留上次有效配置与界面状态，不误报成功
-        prev_data = copy.deepcopy(cfg.data)
-        prev_playlist = str(cfg.get("media.playlist_dir", "") or "")
         panel = settings_panel
         try:
             panel.prepare_for_reload()
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+        # T07R2_ROLLBACK: 在丢弃预览后快照持久化配置与预览记录，避免把临时预览值当成回滚目标
+        prev_data = copy.deepcopy(cfg.data)
+        prev_previews = copy.deepcopy(cfg._previews)
+        prev_playlist = str(cfg.get("media.playlist_dir", "") or "")
         try:
             ok = cfg.load()
         except Exception as exc:  # noqa: BLE001
@@ -800,6 +818,7 @@ def main():
         # T05_BALL_APPLY_GUARD: 先完成挂载兼容字段同步；失败回滚且不报告重载成功
         if not apply_ball_cfg():
             cfg.data = prev_data
+            cfg._previews = prev_previews
             cfg.load_error = "配置重载失败：挂载兼容字段写入失败"
             _ball_refresh_runtime()
             _restore_panel_best_effort(panel)
@@ -808,6 +827,7 @@ def main():
 
         def _fail(msg: str):
             cfg.data = prev_data
+            cfg._previews = copy.deepcopy(prev_previews)
             cfg.load_error = msg
             try:
                 _ball_refresh_runtime()
@@ -963,15 +983,22 @@ def main():
         dlg = ConfirmDialog(settings_panel, "恢复默认设置", text,
                             confirm_text="恢复默认并重启", cancel_text="取消")
 
-        def _yes():
+        def _do_reset_restart():
             try:
                 cfg.reset_defaults()
             except Exception as exc:  # noqa: BLE001
                 traceback.print_exc()
                 island.activity({"glyph": G.GEAR, "title": "恢复默认设置失败",
-                                 "sub": str(exc)[:48]}, 4.0)
+                                 "sub": _safe_error_text(str(exc), 48)}, 4.0)
                 return
             restart_app()
+
+        def _yes():
+            if cfg.corrupt_protected:
+                # T07R2_CORRUPT_GUARD: 配置文件读取异常时先走“创建新配置”确认（先保留损坏原文件备份）
+                _request_corrupt_confirm(pending=_do_reset_restart)
+                return
+            _do_reset_restart()
 
         def _closed():
             if reset_dialog_ref[0] is dlg:
@@ -984,6 +1011,8 @@ def main():
 
     def get_onboarding_status() -> str:
         """DEV_RERUN_ONBOARDING: 开发者入口显示的当前首次引导状态。"""
+        if cfg.corrupt_protected or cfg.load_error_kind in ("corrupt", "read_error", "migrate_write", "create_default"):
+            return "配置读取异常，暂缓自动引导"
         ob = cfg.get("onboarding")
         ob = ob if isinstance(ob, dict) else {}
         if cfg.needs_onboarding():
@@ -1016,6 +1045,113 @@ def main():
                              "sub": str(msg)[:48]}, 4.0)
         except Exception:  # noqa: BLE001
             pass
+
+    # ---------------- T07R2_CORRUPT_GUARD: 损坏配置保护与“创建新配置”确认 ----------------
+    corrupt_guard = {"dialog": None, "scheduled": False, "pending": None}
+
+    def _resolve_corrupt_dialog(create: bool):
+        pending = corrupt_guard.get("pending")
+        corrupt_guard["pending"] = None
+        panel = settings_panel
+        if create:
+            ok, msg = cfg.confirm_new_config()
+            if not ok:
+                cfg.cancel_protected_changes()
+                try:
+                    discard_previews()
+                    _ball_refresh_runtime()
+                    _apply_runtime_from_cfg()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+                _restore_panel_best_effort(panel)
+                try:
+                    island.activity({"glyph": G.GEAR, "title": "创建新配置失败",
+                                     "sub": _safe_error_text(msg, 48)}, 4.5)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            try:
+                _ball_refresh_runtime()
+                _apply_runtime_from_cfg()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            _restore_panel_best_effort(panel)
+            try:
+                if str(getattr(cfg, "corrupt_backup", "") or ""):
+                    island.activity({"glyph": G.CHECK, "title": "已创建新的配置文件",
+                                     "sub": "原配置文件已保留备份"}, 3.0)
+                else:
+                    island.activity({"glyph": G.CHECK, "title": "已创建新的配置文件"}, 3.0)
+            except Exception:  # noqa: BLE001
+                pass
+            if callable(pending):
+                try:
+                    pending()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            return
+        cfg.cancel_protected_changes()
+        try:
+            discard_previews()
+            _ball_refresh_runtime()
+            _apply_runtime_from_cfg()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        _restore_panel_best_effort(panel)
+        try:
+            island.activity({"glyph": G.GEAR, "title": "已取消创建新配置", "sub": "原配置文件保持不变"}, 3.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _show_corrupt_dialog():
+        corrupt_guard["scheduled"] = False
+        if corrupt_guard["dialog"] is not None or not cfg.corrupt_protected:
+            return
+        from .ui.confirm import ConfirmDialog
+        backup_ok = cfg.verify_or_repair_corrupt_backup()
+        if backup_ok:
+            text = "原配置文件无法正常读取，已保留备份。\n是否使用当前设置创建新的配置文件？"
+        else:
+            text = "原配置文件无法正常读取，未能保留备份。\n是否使用当前设置创建新的配置文件？"
+        try:
+            anchor = settings_panel if settings_panel.isVisible() else island
+        except Exception:  # noqa: BLE001
+            anchor = island
+        dlg = ConfirmDialog(anchor, "配置文件异常", text, confirm_text="创建新配置", cancel_text="取消")
+
+        def _confirmed():
+            corrupt_guard["dialog"] = None
+            _resolve_corrupt_dialog(True)
+
+        def _cancelled():
+            corrupt_guard["dialog"] = None
+            _resolve_corrupt_dialog(False)
+
+        dlg.confirmed.connect(_confirmed)
+        dlg.cancelled.connect(_cancelled)
+        corrupt_guard["dialog"] = dlg
+        dlg.show_centered()
+
+    def _request_corrupt_confirm(pending=None):
+        if pending is not None:
+            corrupt_guard["pending"] = pending
+        if not cfg.corrupt_protected:
+            return
+        if corrupt_guard["dialog"] is not None or corrupt_guard["scheduled"]:
+            return
+        corrupt_guard["scheduled"] = True
+        QtCore.QTimer.singleShot(0, _show_corrupt_dialog)
+
+    def _on_cfg_write_blocked(op=None):
+        # Config 在保护状态下暂存了用户主动修改（内存已更新、未写盘）：延迟弹出一次确认（同一次修改不重复弹窗）
+        _request_corrupt_confirm(None)
+
+    cfg.on_write_blocked = _on_cfg_write_blocked
+
+    def _save_win_pos(v):
+        # T07R2_CORRUPT_GUARD: 窗口位置属于后台自动写入
+        with cfg.auto_write():
+            cfg.set("settings.win_pos", list(v) if v is not None else None)
 
     settings_cb = {
         "get_theme": lambda: cfg.get("island.theme", "auto"),
@@ -1050,7 +1186,7 @@ def main():
         "get_remember_pos": lambda: bool(cfg.get("settings.remember_pos", False)),
         "remember_pos": lambda on: cfg.set("settings.remember_pos", bool(on)),
         "get_win_pos": lambda: cfg.get("settings.win_pos"),
-        "win_pos": lambda v: cfg.set("settings.win_pos", list(v) if v is not None else None),
+        "win_pos": _save_win_pos,
         "get_always_on_top": lambda: bool(island.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint),
         "always_on_top": lambda on: (cfg.set("island.always_on_top", on), island.set_always_on_top(on)),
         "autostart": set_autostart,
@@ -1230,6 +1366,11 @@ def main():
     def import_settings_preset(path: str):
         from pathlib import Path as _Path
         from .core.preset import apply_preset, parse_preset_text
+        if cfg.corrupt_protected:
+            # T07R2_CORRUPT_GUARD: 不直接覆盖损坏原文件；先确认创建新配置，确认后自动继续导入
+            ctx.preset_status = (False, "配置文件读取异常：已保留原文件；确认创建新配置后会自动继续导入预设")
+            _request_corrupt_confirm(pending=lambda p=str(path): import_settings_preset(p))
+            return ctx.preset_status
         try:
             p = _Path(path)
             text = p.read_text(encoding="utf-8-sig")
@@ -1382,13 +1523,25 @@ def main():
 
     def rerun_onboarding():
         """DEV_RERUN_ONBOARDING: 仅重置引导完成状态并立即重开引导，保留其他已保存设置。"""
+        if cfg.corrupt_protected:
+            # T07R2_CORRUPT_GUARD: 保护状态下先确认创建新配置，避免覆盖损坏原文件
+            _request_corrupt_confirm(pending=rerun_onboarding)
+            return
+        old_data = copy.deepcopy(cfg.data)
         try:
             for key, val in (("onboarding.completed", False), ("onboarding.skipped", False),
                              ("onboarding.version", ""), ("onboarding.completed_at", "")):
                 cfg.set(key, val, save=False)
             cfg.save()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
+            cfg.data = old_data
+            try:
+                island.activity({"glyph": G.GEAR, "title": "重跑引导失败",
+                                 "sub": _safe_error_text(str(exc), 48)}, 4.0)
+            except Exception:  # noqa: BLE001
+                pass
+            return
         show_onboarding(True)
 
     tray = QtWidgets.QSystemTrayIcon(app_icon, app)

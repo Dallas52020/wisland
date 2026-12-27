@@ -62,7 +62,9 @@ class MailCheckService(QtCore.QObject):
         if not cfg.get("mail.imap"):
             accts = thunderbird_accounts()
             if accts:
-                cfg.set("mail.imap", accts)
+                # T07R2_CORRUPT_GUARD: 后台自动读取账户信息属于自动写入
+                with cfg.auto_write():
+                    cfg.set("mail.imap", accts)
         sec = max(30, int(cfg.get("mail.interval_s") or 120))
         self._timer.start(sec * 1000)
         QtCore.QTimer.singleShot(8000, self.check)

@@ -505,15 +505,12 @@ class Island(QtWidgets.QWidget):
         if on:
             self._saved_pos_frac = self.pos_frac
             self.pos_frac = 0.5
-            if save:
-                cfg.set("island.pos", 0.5)
         else:
             self.pos_frac = getattr(self, "_saved_pos_frac", 0.5)
-            if save:
-                cfg.set("island.pos", round(self.pos_frac, 4))
         self.center_locked = on
         if save:
-            cfg.set("island.center_locked", on)
+            # T07R2_ATOMIC: 位置与锁定开关一次写入，避免只写一半
+            cfg.set_many({"island.center_locked": on, "island.pos": round(self.pos_frac, 4)}, save=True)
         self._kick()
 
     def corner_radius(self) -> float:
@@ -619,8 +616,12 @@ class Island(QtWidgets.QWidget):
 
     def set_island_style(self, s: str, save: bool = True):
         s = s if s in ("snap", "float", "strip") else "snap"
-        cfg.set("island.edge_strip", False, save=False)
-        cfg.set("island.style", s, save=save)
+        if save:
+            # T07R2_ATOMIC: 样式与旧「极简细边」开关一次写入
+            cfg.set_many({"island.edge_strip": False, "island.style": s}, save=True)
+        else:
+            cfg.set("island.edge_strip", False, save=False)
+            cfg.set("island.style", s, save=False)
         if s == "float":
             self.neck_edge = None
             self.neck_s.snap(0)
@@ -672,9 +673,9 @@ class Island(QtWidgets.QWidget):
         self.locks.discard("pin")
         self.stack.currentWidget().on_hide()
         if cfg.get("island.last_tab") != self._page_key:
-            # T07_CORRUPT_PROTECT: 配置读取异常时本次仅更新内存，避免启动自动写入覆盖损坏原文件
-            _save = not bool(getattr(cfg, "load_error", ""))
-            cfg.set("island.last_tab", self._page_key, save=_save)          # 下次（包括重启后）打开仍是这一页
+            # T07R2_CORRUPT_GUARD: 页面状态属于后台自动写入；配置读取异常保护时仅更新内存不写盘
+            with cfg.auto_write():
+                cfg.set("island.last_tab", self._page_key, save=True)          # 下次（包括重启后）打开仍是这一页
         self.expanded_changed.emit(False)
         self._kick()
 
@@ -940,11 +941,12 @@ class Island(QtWidgets.QWidget):
             if not self.center_locked:
                 self.pos_frac = clamp(((self.along.x - R.left()) / R.width()) if horiz
                                       else ((self.along.x - R.top()) / R.height()), 0, 1)
-            cfg.set("island.edge", self.edge, save=False)
-            cfg.set("island.pos", round(self.pos_frac, 4), save=False)
-            screens = QtGui.QGuiApplication.screens()
-            cfg.set("island.screen_name", self.scr.name(), save=False)
-            cfg.set("island.screen", screens.index(self.scr) if self.scr in screens else 0)
+            with cfg.auto_write():
+                cfg.set("island.edge", self.edge, save=False)
+                cfg.set("island.pos", round(self.pos_frac, 4), save=False)
+                screens = QtGui.QGuiApplication.screens()
+                cfg.set("island.screen_name", self.scr.name(), save=False)
+                cfg.set("island.screen", screens.index(self.scr) if self.scr in screens else 0)
             self.neck_edge = self.edge
             self.neck_s.to(1)
 
@@ -1963,8 +1965,12 @@ class Island(QtWidgets.QWidget):
         """hover = 点击展开、点别处收起；always = 一直展开；never = 一直收起。"""
         if mode not in ("hover", "always", "never"):
             return
-        cfg.set("island.expand_mode", mode, save=False)
-        cfg.set("island.pinned", mode == "always", save=save)
+        if save:
+            # T07R2_ATOMIC: 展开方式与兼容 pinned 字段一次写入
+            cfg.set_many({"island.expand_mode": mode, "island.pinned": mode == "always"}, save=True)
+        else:
+            cfg.set("island.expand_mode", mode, save=False)
+            cfg.set("island.pinned", mode == "always", save=False)
         if mode != "hover":
             self.locks.discard("pin")
         if mode == "always":

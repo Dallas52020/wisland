@@ -21,6 +21,15 @@ from .widgets import (IconButton, Label, LineEdit, PillButton, ScrollArea, Segme
 
 Qt = QtCore.Qt
 
+def _is_write_blocked(exc) -> bool:
+    """T07R2_CORRUPT_GUARD: 是否为配置保护状态下的写盘阻止异常。"""
+    try:
+        from ..core.config import ConfigWriteBlocked
+        return isinstance(exc, ConfigWriteBlocked)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 THEME_ORDER = ["black", "dark", "light", "rouge", "sky", "fluid", "auto"]
 THEME_LABELS = ["纯黑", "深色", "浅色", "胭脂", "晴空", "流体", "自动"]
 EXPAND_ORDER = ["hover", "always", "never"]
@@ -2445,7 +2454,8 @@ class SettingsPanel(QtWidgets.QWidget):
         try:
             cb(*args)
         except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
+            if not _is_write_blocked(exc):
+                traceback.print_exc()
             self._discard_previews()
             self._notify_save_failed(exc)
             return False
@@ -2453,6 +2463,9 @@ class SettingsPanel(QtWidgets.QWidget):
         return True
 
     def _notify_save_failed(self, exc):
+        # T07R2_CORRUPT_GUARD: 保护状态写入被阻止由“配置文件异常”确认弹窗处理，不重复弹保存失败提示
+        if _is_write_blocked(exc):
+            return
         cb = self.cb.get("notify_save_error")
         if callable(cb):
             try:

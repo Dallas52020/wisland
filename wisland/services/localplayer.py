@@ -18,6 +18,17 @@ AUDIO_EXTS = (".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".ape")
 SR = 44100
 
 
+def folder_key(path) -> str:
+    """T07R2_MUSIC_ROLLBACK: 音乐来源目录比较键（规范化大小写/分隔符；空目录返回空串）。"""
+    s = str(path or "").strip()
+    if not s:
+        return ""
+    try:
+        return os.path.normcase(os.path.normpath(s))
+    except Exception:  # noqa: BLE001
+        return s
+
+
 def _title_of(path: str) -> tuple[str, str]:
     name = os.path.splitext(os.path.basename(path))[0]
     for sep in (" - ", " – ", "_"):
@@ -44,6 +55,7 @@ class LocalPlayer(QtCore.QObject):
         self._gen = None
         self._miniaudio = None
         self._err = ""
+        self._loaded_folder = ""   # T07R2_MUSIC_ROLLBACK: 实际已加载的音乐来源目录（不以配置值为准）
         self._tick = QtCore.QTimer(self, interval=250, timeout=self._on_tick)
         self._tick.start()
 
@@ -51,9 +63,18 @@ class LocalPlayer(QtCore.QObject):
     def folder(self) -> str:
         return cfg.get("media.playlist_dir", "") or ""
 
+    def loaded_folder(self) -> str:
+        """实际最近一次 load_folder 加载的目录（用于重载/回滚时按运行态判断是否需恢复）。"""
+        return self._loaded_folder
+
+    def is_folder_loaded(self, path) -> bool:
+        return folder_key(self._loaded_folder) == folder_key(path)
+
     def load_folder(self, path: str | None = None):
         d = path if path is not None else self.folder()
+        d = str(d or "")
         self.stop()
+        self._loaded_folder = d
         self.tracks = []
         self.index = -1
         if d and os.path.isdir(d):
