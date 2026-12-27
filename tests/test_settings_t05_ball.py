@@ -88,17 +88,20 @@ try:
         state1 = (a.get("island.ball_mounted"), a.get("island.ball_available"))
         a2 = cfgmod.Config()
         state2 = (a2.get("island.ball_mounted"), a2.get("island.ball_available"))
-        check("BALL-A", state1 == (["clock", "weather", "date"], ["weather", "clock", "date"])
+        check("BALL-A", state1 == (["clock", "weather", "date"], ["clock", "weather", "date"])
               and state2 == state1 and "ball_mounted_recovered_v1" in (a.last_migration.get("migrations") or [])
+              and state1[1] == cfgmod.ball_mounted_mirror(state1[0])
               and not a2.last_migration.get("need_persist"), str(state1))
 
     with Isolated("ball_b") as env:
         env.write({"island": {"ball_mounted": [], "ball_available": ["clock", "weather"]}})
         b = cfgmod.Config()
         b2 = cfgmod.Config()
-        check("BALL-B", b.get("island.ball_mounted") == [] and b.get("island.ball_available") == ["clock", "weather"]
-              and b2.get("island.ball_mounted") == [] and b2.get("island.ball_available") == ["clock", "weather"]
-              and "ball_mounted_recovered_v1" not in (b.last_migration.get("migrations") or []))
+        check("BALL-B", b.get("island.ball_mounted") == [] and b.get("island.ball_available") == []
+              and b2.get("island.ball_mounted") == [] and b2.get("island.ball_available") == []
+              and "ball_mounted_recovered_v1" not in (b.last_migration.get("migrations") or [])
+              and "ball_available_synced_v1" in (b.last_migration.get("migrations") or [])
+              and not b2.last_migration.get("need_persist"))
 
     with Isolated("ball_c") as env:
         env.write({"island": {"ball_mounted": ["weather", "clock"]}})
@@ -186,6 +189,70 @@ try:
               and env.cfg_path.read_bytes() == before_disk
               and c.has_previews(), f"saves={len(saves)}")
 
+    # ---------- T05 R2：镜像一致性补充 ----------
+    with Isolated("mirror_b") as env:
+        env.write({"island": {"ball_mounted": [], "ball_available": ["clock", "weather", "date", "music"]}})
+        b = cfgmod.Config()
+        d1 = env.disk()
+        b2 = cfgmod.Config()
+        check("mirror_explicit_empty_mounted", b.get("island.ball_mounted") == []
+              and b.get("island.ball_available") == [] and d1["island"]["ball_available"] == []
+              and b2.get("island.ball_available") == [] and not b2.last_migration.get("need_persist"))
+
+    with Isolated("mirror_c") as env:
+        env.write({"island": {"ball_mounted": ["weather", "clock"], "ball_available": []}})
+        c = cfgmod.Config()
+        d1 = env.disk()
+        c2 = cfgmod.Config()
+        check("mirror_nonempty_empty_available", c.get("island.ball_mounted") == ["weather", "clock"]
+              and c.get("island.ball_available") == ["clock", "weather"]
+              and d1["island"]["ball_available"] == ["clock", "weather"]
+              and not c2.last_migration.get("need_persist"))
+
+    with Isolated("mirror_consistent") as env:
+        env.write({"config_meta": {"schema_version": cfgmod.CONFIG_SCHEMA_VERSION,
+                                   "dev_enabled_by_user": False},
+                   "island": {"ball_mounted": ["weather", "clock"],
+                              "ball_available": ["clock", "weather"]}})
+        before_bytes = env.cfg_path.read_bytes()
+        saves = []
+        orig_save = cfgmod.Config.save
+
+        def counting(self):
+            saves.append(1)
+            return orig_save(self)
+
+        cfgmod.Config.save = counting
+        try:
+            c = cfgmod.Config()
+        finally:
+            cfgmod.Config.save = orig_save
+        check("mirror_consistent_no_write", c.get("island.ball_mounted") == ["weather", "clock"]
+              and c.get("island.ball_available") == ["clock", "weather"]
+              and not c.last_migration.get("need_persist") and len(saves) == 0
+              and env.cfg_path.read_bytes() == before_bytes, f"saves={len(saves)}")
+
+    with Isolated("mirror_double_empty") as env:
+        env.write({"config_meta": {"schema_version": cfgmod.CONFIG_SCHEMA_VERSION,
+                                   "dev_enabled_by_user": False},
+                   "island": {"ball_mounted": [], "ball_available": []}})
+        before_bytes = env.cfg_path.read_bytes()
+        saves = []
+        orig_save = cfgmod.Config.save
+
+        def counting(self):
+            saves.append(1)
+            return orig_save(self)
+
+        cfgmod.Config.save = counting
+        try:
+            c = cfgmod.Config()
+        finally:
+            cfgmod.Config.save = orig_save
+        check("mirror_double_empty_no_write", c.get("island.ball_mounted") == []
+              and c.get("island.ball_available") == [] and len(saves) == 0
+              and env.cfg_path.read_bytes() == before_bytes)
+
     # ---------- 预设替换：冲突同步 / 显式空挂载不补齐 ----------
     with Isolated("preset_replace") as env:
         c = new_cfg(env)
@@ -194,7 +261,7 @@ try:
         ok1 = (c.get("island.ball_mounted") == ["music"]
                and c.get("island.ball_available") == ["music"])
         c.replace_data({"island": {"ball_mounted": [], "ball_available": all4}}, backup=False)
-        ok2 = (c.get("island.ball_mounted") == [] and c.get("island.ball_available") == all4)
+        ok2 = (c.get("island.ball_mounted") == [] and c.get("island.ball_available") == [])
         check("preset_replace_ball", ok1 and ok2,
               {"conflict": c.get("island.ball_available"), "empty": c.get("island.ball_mounted")})
 finally:

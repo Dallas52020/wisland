@@ -79,6 +79,7 @@ try:
         data2 = json.dumps(c2.data, sort_keys=True, ensure_ascii=False)
         check("q01_migrate", c1.get("island.theme") == "light" and c1.get("station.drag_action") == "move"
               and c1.get("island.ball_mounted") == ["weather", "clock"]
+              and c1.get("island.ball_available") == ["clock", "weather"]
               and c1.get("island.hidden_pages") == ["weather"] and c1.get("dev.enabled") is False
               and c1.get("future_ext.keep") is True and c1.get("config_meta.schema_version") == 2)
         check("q01_idempotent", data1 == data2 and not c2.last_migration.get("need_persist"))
@@ -90,21 +91,40 @@ try:
         a_state = (list(a.get("island.ball_mounted") or []), list(a.get("island.ball_available") or []))
         a_re = new_cfg()
         a_state2 = (list(a_re.get("island.ball_mounted") or []), list(a_re.get("island.ball_available") or []))
-        check("ball_missing_recovers", a_state == (["clock", "weather", "date"], ["weather", "clock", "date"])
-              and a_state2 == a_state and "ball_mounted_recovered_v1" in (a.last_migration.get("migrations") or []))
+        check("ball_missing_recovers", a_state == (["clock", "weather", "date"], ["clock", "weather", "date"])
+              and a_state2 == a_state and "ball_mounted_recovered_v1" in (a.last_migration.get("migrations") or [])
+              and a_state[1] == cfgmod.ball_mounted_mirror(a_state[0]))
     with Isolated("ball_b") as iso:
         iso.write({"island": {"ball_mounted": [], "ball_available": ["clock", "weather"]}})
         b = new_cfg()
         b_state = (list(b.get("island.ball_mounted") or []), list(b.get("island.ball_available") or []))
         b_re = new_cfg()
         b_state2 = (list(b_re.get("island.ball_mounted") or []), list(b_re.get("island.ball_available") or []))
-        check("ball_explicit_empty_kept", b_state == ([], ["clock", "weather"]) and b_state2 == b_state
-              and b_state != a_state and "ball_mounted_recovered_v1" not in (b.last_migration.get("migrations") or []))
+        check("ball_explicit_empty_kept", b_state == ([], []) and b_state2 == b_state
+              and b_state != a_state and "ball_mounted_recovered_v1" not in (b.last_migration.get("migrations") or [])
+              and "ball_available_synced_v1" in (b.last_migration.get("migrations") or [])
+              and not b_re.last_migration.get("need_persist"))
     with Isolated("ball_c") as iso:
         iso.write({"island": {"ball_mounted": ["weather", "clock"]}})
         c = new_cfg()
         check("available_missing_filled", c.get("island.ball_mounted") == ["weather", "clock"]
               and c.get("island.ball_available") == ["clock", "weather"])
+        check("available_missing_mirror_consistent",
+              c.get("island.ball_available") == cfgmod.ball_mounted_mirror(c.get("island.ball_mounted"))
+              and "ball_available_recovered_v1" in (c.last_migration.get("migrations") or []))
+    with Isolated("ball_c2") as iso:
+        iso.write({"island": {"ball_mounted": ["weather", "clock"], "ball_available": []}})
+        c2 = new_cfg()
+        check("available_explicit_empty_filled", c2.get("island.ball_mounted") == ["weather", "clock"]
+              and c2.get("island.ball_available") == ["clock", "weather"]
+              and c2.get("island.ball_available") == cfgmod.ball_mounted_mirror(c2.get("island.ball_mounted")))
+    with Isolated("ball_d") as iso:
+        iso.write({"island": {"ball_mounted": [], "ball_available": []}})
+        d = new_cfg()
+        d_re = new_cfg()
+        check("ball_double_empty_idempotent", d.get("island.ball_mounted") == [] and d.get("island.ball_available") == []
+              and not d_re.last_migration.get("need_persist")
+              and "ball_available_synced_v1" not in (d.last_migration.get("migrations") or []))
 
     # 4) 热键五类兼容 + 导出/导入/重启
     hk_cases = [

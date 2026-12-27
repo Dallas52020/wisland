@@ -2,6 +2,7 @@
 """wisland 入口：创建服务、页面、灵动岛，把信号连成"活动"提示。"""
 from __future__ import annotations
 
+import copy
 import os
 import sys
 import time
@@ -329,8 +330,9 @@ def main():
         island.update()
         _ball_sync_panel()
 
-    def apply_ball_cfg():
-        """从配置同步运行态（启动/重载/预设导入）：规范化 mounted 并单次同步兼容字段；不再由 available 补齐挂载。"""
+    def apply_ball_cfg() -> bool:
+        """从配置同步运行态（启动/重载/预设导入）：规范化 mounted 并单次同步兼容字段；不再由 available 补齐挂载。
+        返回是否成功；兼容字段同步写入失败时：set_many 已恢复内存/磁盘，运行态与设置界面回到持久化状态，并给出异常提示。"""
         mounted = ball_mounted_now()
         mirror = ball_mounted_mirror(mounted)
         cur_m = cfg.get("island.ball_mounted")
@@ -340,12 +342,20 @@ def main():
             updates["island.ball_mounted"] = mounted
         if not isinstance(cur_a, list) or cur_a != mirror:
             updates["island.ball_available"] = mirror
+        ok = True
         if updates:
             try:
                 cfg.set_many(updates, save=True)
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
                 traceback.print_exc()
+                ok = False
+                try:
+                    island.activity({"glyph": G.GEAR, "title": "挂载配置同步失败",
+                                     "sub": str(exc)[:48]}, 4.0)
+                except Exception:  # noqa: BLE001
+                    pass
         _ball_refresh_runtime()
+        return ok
 
     def _ball_commit(target_mounted, extra: dict | None = None) -> bool:
         """统一挂载写入入口：规范化→比较→单次批量持久化→一次运行态刷新；无变化不写盘。"""
@@ -673,6 +683,7 @@ def main():
 
     def reload_cfg():
         # T01_RELOAD_TX: 校验/迁移失败时保留上次有效配置与界面状态，并给出可操作错误提示
+        prev_data = copy.deepcopy(cfg.data)
         try:
             ok = cfg.load()
         except Exception as exc:  # noqa: BLE001
@@ -683,13 +694,20 @@ def main():
             island.activity({"glyph": G.GEAR, "title": "配置重载失败",
                              "sub": (cfg.load_error or "配置无效")[:48]}, 4.0)
             return False
+        # T05_BALL_APPLY_GUARD: 先完成挂载兼容字段同步；失败则回退内存/运行态/界面，不报告重载成功
+        if not apply_ball_cfg():
+            cfg.data = prev_data
+            cfg.load_error = "配置重载失败：挂载兼容字段写入失败"
+            _ball_refresh_runtime()
+            island.activity({"glyph": G.GEAR, "title": "配置重载失败",
+                             "sub": "挂载兼容字段写入失败"}, 4.0)
+            return False
         _apply_page_order()
         apply_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
         island.register_hotkeys()
         P["home"].build_launcher()
         ctx.weather.refresh()
-        apply_ball_cfg()   # T05: 配置重载后统一同步挂载数据与收起态运行态
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
         return True
 

@@ -735,36 +735,22 @@ def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None
     merged = _merge(DEFAULTS, user_data)
 
     # 1.5) 灵动球挂载兼容（T01_BALL_COMPAT + T05_BALL_SINGLE_SOURCE）：区分“缺失列表”与“显式空数组”
-    # - A 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（保留旧信息）；
-    # - B ball_mounted 显式为 []：保持为空（不因 available 有值而自动补齐）；
-    # - C 缺失 ball_available 但 ball_mounted 有效：回填兼容集合，避免运行态丢失原有挂载；
-    # - D 两集合同时存在且冲突：以有效 ball_mounted 为准，并把兼容字段同步为其镜像；
-    # - E 重复项保留首次出现位置；F 未注册功能丢弃且不影响其他配置（_validate_schema 处理）。
+    # - A 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（不得把缺失当显式空）；
+    # - B ball_mounted 显式为 []：保持为空（不因 available 有值而自动补齐），镜像字段同步为空；
+    # - C 缺失/显式空 ball_available 而 ball_mounted 有效：按 mounted 生成兼容镜像；
+    # - D 两集合同时存在且不一致：以有效 ball_mounted 为准，镜像字段同步为规范镜像；
+    # - E 两者均为空：不修改、不重复写盘；重复项保留首次、未注册功能丢弃（_validate_schema 处理）。
     raw_island = user_data.get("island") if isinstance(user_data.get("island"), dict) else None
+    has_mounted = bool(raw_island is not None and "ball_mounted" in raw_island
+                       and raw_island.get("ball_mounted") is not None)
+    has_available = bool(raw_island is not None and "ball_available" in raw_island
+                         and raw_island.get("ball_available") is not None)
     if raw_island is not None and isinstance(merged.get("island"), dict):
-        has_mounted = ("ball_mounted" in raw_island and raw_island.get("ball_mounted") is not None)
-        has_available = ("ball_available" in raw_island and raw_island.get("ball_available") is not None)
-        raw_mounted = raw_island.get("ball_mounted")
         raw_avail = raw_island.get("ball_available")
         if not has_mounted and has_available:
             avail_valid = [f for f in FUNC_ORDER if f in raw_avail] if isinstance(raw_avail, list) else []
             merged["island"]["ball_mounted"] = avail_valid[:BALL_MAX_MOUNTED]
             report["migrations"].append("ball_mounted_recovered_v1")
-        elif has_mounted and not has_available:
-            mounted_valid = [f for f in FUNC_ORDER if f in raw_mounted][:BALL_MAX_MOUNTED] if isinstance(raw_mounted, list) else []
-            merged["island"]["ball_available"] = mounted_valid
-            report["migrations"].append("ball_available_recovered_v1")
-        elif has_mounted and has_available and isinstance(raw_mounted, list) and isinstance(raw_avail, list):
-            m_valid = normalize_ball_mounted(raw_mounted)
-            if m_valid and raw_avail:
-                mirror = ball_mounted_mirror(m_valid)
-                avail_norm = []
-                for f in raw_avail:
-                    if isinstance(f, str) and f in FUNC_ORDER and f not in avail_norm:
-                        avail_norm.append(f)
-                if set(avail_norm) != set(mirror):
-                    merged["island"]["ball_available"] = mirror
-                    report["migrations"].append("ball_available_synced_v1")
 
     if not isinstance(merged.get("apps"), dict):
         merged["apps"] = copy.deepcopy(DEFAULTS["apps"])
@@ -806,6 +792,23 @@ def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None
     # 5) 逐键宽松校验（类型/范围/枚举/列表；未知扩展字段保留）
     merged, repairs = _validate_schema(merged, DEFAULTS)
     report["repairs"].extend(repairs)
+
+    # 5.5) T05_BALL_MIRROR: 校验后统一镜像一致性
+    # - B: 显式空 mounted + 非空 available → available 同步为空；
+    # - C: 非空 mounted + 缺失/显式空 available → 生成规范镜像（缺失时记录 recovered 标记）；
+    # - D: 两字段集合/顺序不一致 → 以 mounted 为准同步镜像；
+    # - E: 两者均空 → 不修改、不产生迁移标记/写盘。
+    island_now = merged.get("island")
+    if isinstance(island_now, dict):
+        mounted_final = normalize_ball_mounted(island_now.get("ball_mounted"))
+        mirror_final = ball_mounted_mirror(mounted_final)
+        cur_avail = island_now.get("ball_available")
+        if not isinstance(cur_avail, list) or cur_avail != mirror_final:
+            island_now["ball_available"] = mirror_final
+            if has_mounted and not has_available:
+                report["migrations"].append("ball_available_recovered_v1")
+            else:
+                report["migrations"].append("ball_available_synced_v1")
 
     # 6) 最终 meta
     merged["config_meta"]["schema_version"] = CONFIG_SCHEMA_VERSION
