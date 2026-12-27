@@ -775,6 +775,28 @@ def main():
 
     from .ui.settings import SettingsPanel
     ctx.preset_status = None
+
+    def discard_previews():
+        """T03_PREVIEW_LAYER: 丢弃所有未保存的预览值，并把运行时临时效果恢复到持久化配置。"""
+        cfg.clear_preview()
+        try:
+            island.set_expand_width(float(cfg.get("island.expand_width", 660)), save=False)
+            cfg.clear_preview()
+            island.set_corner_radius(float(cfg.get("island.corner_radius", 30)), save=False)
+            island._kick()
+            island.update()
+            for w in island.findChildren(QtWidgets.QWidget):
+                w.update()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def notify_save_error(msg):
+        try:
+            island.activity({"glyph": G.GEAR, "title": "设置保存失败",
+                             "sub": str(msg)[:48]}, 4.0)
+        except Exception:  # noqa: BLE001
+            pass
+
     settings_cb = {
         "get_theme": lambda: cfg.get("island.theme", "auto"),
         "theme": lambda m: (cfg.set("island.theme", m), theme.set_mode(m)),
@@ -874,11 +896,17 @@ def main():
         "import_settings_preset": lambda path: import_settings_preset(path),
         "get_preset_status": lambda: ctx.preset_status,
         "set_preset_status": lambda ok, msg: setattr(ctx, "preset_status", (bool(ok), str(msg))),
+        "discard_previews": discard_previews,
+        "notify_save_error": notify_save_error,
     }
     settings_panel = SettingsPanel(settings_cb)
 
     def set_ui_param(key: str, v, save: bool):
-        cfg.set(f"ui.{key}", round(float(v), 3), save=save)
+        val = round(float(v), 3)
+        if save:
+            cfg.set(f"ui.{key}", val, save=True)
+        else:
+            cfg.set_preview(f"ui.{key}", val)
         island.update()
         for w in island.findChildren(QtWidgets.QWidget):
             w.update()

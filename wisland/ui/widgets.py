@@ -726,6 +726,8 @@ class Slider(QtWidgets.QWidget, Themed):
         self.value = 0.0
         self.shown = Spring(0, 520, 1.0, 0.002)
         self.dragging = False
+        self._drag_start_value = 0.0
+        self._drag_start_shown = 0.0
         self.label = ""
         self.setFixedHeight(height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -770,11 +772,28 @@ class Slider(QtWidgets.QWidget, Themed):
             self._icon_press = True
             return
         self._icon_press = False
+        self._drag_start_value = self.value
+        self._drag_start_shown = float(self.shown.x)
         self.dragging = True
         self.value = self._val_at(e.position().x(), e.position().y())
         self.shown.to(self.value)
         self._kick()
         self.moved.emit(self.value)
+
+    def cancel_drag(self):
+        """T03_DRAG_GUARD: 拖动中断时取消拖动并恢复到按下前的位置（不触发 released）。"""
+        self._icon_press = False
+        if not self.dragging:
+            return
+        self.dragging = False
+        self.value = self._drag_start_value
+        self.shown.snap(self._drag_start_shown)
+        self._kick()
+        self.update()
+
+    def hideEvent(self, e):
+        self.cancel_drag()
+        super().hideEvent(e)
 
     def mouseMoveEvent(self, e):
         if self.dragging:

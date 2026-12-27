@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -41,10 +42,8 @@ CATEGORY_IDS = [c[0] for c in CATEGORIES]
 DEV_CATEGORY_ID = "dev"
 
 # 子页注册表：(路由 id, 所属一级分类, 页面标题；路由 id 统一为 "父级:子页")
+# T03: 原 appearance:island/card/page 三个独立参数页合并进外观页「高级外观」折叠区，不再保留独立子页。
 SUBPAGES = [
-    ("appearance:island", "appearance", "灵动岛"),
-    ("appearance:card", "appearance", "卡片"),
-    ("appearance:page", "appearance", "页面"),
     ("system:update", "system", "软件更新"),
     ("system:report", "system", "报告问题"),
     ("system:about", "system", "关于与更新记录"),
@@ -61,9 +60,6 @@ PAGE_BUILDERS = [
     ("behavior", "_page_behavior"),
     ("system", "_page_system"),
     ("dev", "_page_dev"),
-    ("appearance:island", "_page_island_settings"),
-    ("appearance:card", "_page_card"),
-    ("appearance:page", "_page_appearance_page"),
     ("system:update", "_page_update"),
     ("system:report", "_page_report"),
     ("system:about", "_page_version"),
@@ -76,9 +72,10 @@ LEGACY_ROUTE_MAP = {
     "mount": ("ball", None),
     "behavior:ball": ("ball", None),
     "behavior/ball": ("ball", None),
-    "island": ("appearance:island", None),
-    "card": ("appearance:card", None),
-    "page": ("appearance:page", None),
+    # T03: island/card/page 深链接 → 外观页自动展开「高级外观」并定位对应参数组
+    "island": ("appearance", "adv:island"),
+    "card": ("appearance", "adv:card"),
+    "page": ("appearance", "adv:page"),
     "button": ("appearance", None),
     "appearance:button": ("appearance", None),
     "appearance:button_container": ("appearance", None),
@@ -95,9 +92,9 @@ LEGACY_ROUTE_MAP = {
     "system:update": ("system:update", None),
     "report": ("system:report", None),
     "system:report": ("system:report", None),
-    "appearance:island": ("appearance:island", None),
-    "appearance:card": ("appearance:card", None),
-    "appearance:page": ("appearance:page", None),
+    "appearance:island": ("appearance", "adv:island"),
+    "appearance:card": ("appearance", "adv:card"),
+    "appearance:page": ("appearance", "adv:page"),
 }
 
 
@@ -1029,6 +1026,284 @@ class _ProgressBar(QtWidgets.QWidget, Themed):
             p.drawRoundedRect(fr, rad, rad)
 
 
+class _CollapseHeader(QtWidgets.QWidget, Themed):
+    """T03_COLLAPSE_HEADER: 折叠标题行（整行可点击；方向箭头随展开旋转）。"""
+
+    clicked = QtCore.Signal()
+
+    def __init__(self, title: str, level: int = 0, parent=None):
+        super().__init__(parent)
+        self.title = title
+        self.level = int(level)
+        self.angle = 0.0
+        self._hover = False
+        self.setFixedHeight(42 if self.level == 0 else 38)
+        self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self._hook_theme()
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == QtCore.Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self._hover:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.hover())
+            p.drawRoundedRect(r, 12, 12)
+        font = ui_font(13, W.DemiBold) if self.level == 0 else ui_font(12, W.Medium)
+        p.setFont(font)
+        p.setPen(theme.text(0.92))
+        tx = r.x() + 14
+        p.drawText(QtCore.QRectF(tx, r.y(), max(20.0, r.width() - 58), r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
+        cx, cy = r.right() - 21, r.center().y()
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(float(self.angle))
+        draw_icon(p, "chevron_right", QtCore.QRectF(-9, -9, 18, 18), theme.text(0.55))
+        p.restore()
+
+
+class CollapseSection(QtWidgets.QWidget, Themed):
+    """T03_COLLAPSE: 两级折叠区域容器（高度 + 透明度轻量动画，可打断；折叠态子控件隐藏/禁用/不可聚焦）。"""
+
+    toggled = QtCore.Signal(bool)
+
+    def __init__(self, title: str, level: int = 0, parent=None, duration: int = 200,
+                 content_margins=(12, 2, 6, 10)):
+        super().__init__(parent)
+        self.level = int(level)
+        self.title = title
+        self.expanded = False
+        self._duration = int(duration)
+        self.header = _CollapseHeader(title, self.level, self)
+        self.header.clicked.connect(self.toggle)
+        self.body = QtWidgets.QWidget(self)
+        self.body_layout = vbox(spacing=10, margins=content_margins)
+        self.body.setLayout(self.body_layout)
+        self._eff = QtWidgets.QGraphicsOpacityEffect(self.body)
+        self._eff.setOpacity(0.0)
+        self.body.setGraphicsEffect(self._eff)
+        self.body.setMaximumHeight(0)
+        self.body.setVisible(False)
+        self.body.setEnabled(False)
+        self._pos_anim = None
+        self._op_anim = None
+        self._arrow_anim = None
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Maximum)
+        self.setLayout(vbox(self.header, self.body, spacing=0, margins=(0, 0, 0, 0)))
+        self._hook_theme()
+
+    def _stop_anims(self):
+        for a in (self._arrow_anim, self._pos_anim, self._op_anim):
+            if a is not None:
+                try:
+                    a.stop()
+                except RuntimeError:
+                    pass
+        self._arrow_anim = None
+        self._pos_anim = None
+        self._op_anim = None
+
+    def _set_arrow(self, angle: float):
+        self.header.angle = float(angle)
+        try:
+            self.header.update()
+        except RuntimeError:
+            pass
+
+    def _drop_focus_from_body(self):
+        app = QtWidgets.QApplication.instance()
+        fw = app.focusWidget() if app is not None else None
+        if fw is None:
+            return
+        try:
+            if fw is self.body or self.body.isAncestorOf(fw):
+                self.window().setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+        except RuntimeError:
+            pass
+
+    def _sync_ancestor_layout(self):
+        """T03_ANIM_SYNC: 折叠动画每帧同步祖先滚动页内容高度与布局，避免内容高度滞后导致上方控件被压缩重叠。"""
+        sc = None
+        w = self.parentWidget()
+        while w is not None:
+            if isinstance(w, ScrollArea):
+                sc = w
+                break
+            w = w.parentWidget()
+        if sc is not None:
+            try:
+                inner = sc.inner
+                lay = inner.layout()
+                content = None
+                if lay is not None and lay.count() > 0:
+                    it = lay.itemAt(0)
+                    content = it.widget() if it is not None else None
+                if content is not None:
+                    cl = content.layout()
+                    if cl is not None:
+                        cl.invalidate()
+                        cl.activate()
+                    need = max(content.sizeHint().height(), content.minimumSizeHint().height())
+                    if content.height() != need:
+                        content.resize(content.width(), need)
+                    if cl is not None:
+                        cl.activate()
+                    if lay is not None:
+                        lay.invalidate()
+                        m = lay.contentsMargins()
+                        target_inner = max(sc.viewport().height(), need + m.top() + m.bottom())
+                        if inner.height() != target_inner:
+                            inner.resize(inner.width(), target_inner)
+                        lay.activate()
+                        if content.height() != need:
+                            content.resize(content.width(), need)
+                            if cl is not None:
+                                cl.activate()
+                if lay is not None:
+                    lay.activate()
+                bar = sc.verticalScrollBar()
+                if bar.value() > bar.maximum():
+                    bar.setValue(bar.maximum())
+            except RuntimeError:
+                pass
+        try:
+            win = self.window()
+            if win is not None and win.layout() is not None:
+                win.layout().activate()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _notify_layout(self):
+        w = self
+        for _ in range(8):
+            try:
+                w.updateGeometry()
+            except RuntimeError:
+                break
+            p = w.parentWidget()
+            if p is None:
+                break
+            w = p
+        self._sync_ancestor_layout()
+
+    def _anim_done(self, on: bool, pos):
+        if self._pos_anim is not pos:
+            return
+        self._arrow_anim = None
+        self._pos_anim = None
+        self._op_anim = None
+        if on:
+            self.body.setMaximumHeight(16777215)
+            self.body.setEnabled(True)
+            self.body.setVisible(True)
+            self._eff.setOpacity(1.0)
+            self._set_arrow(90.0)
+        else:
+            self._drop_focus_from_body()
+            self.body.setMaximumHeight(0)
+            self.body.setVisible(False)
+            self.body.setEnabled(False)
+            self._eff.setOpacity(0.0)
+            self._set_arrow(0.0)
+        self._notify_layout()
+
+    def set_expanded(self, on: bool, animate: bool = True):
+        on = bool(on)
+        was = self.expanded
+        self.expanded = on
+        self._stop_anims()
+        body = self.body
+        if not animate:
+            if on:
+                body.setEnabled(True)
+                body.setVisible(True)
+                body.setMaximumHeight(16777215)
+                self._eff.setOpacity(1.0)
+                self._set_arrow(90.0)
+            else:
+                self._drop_focus_from_body()
+                body.setMaximumHeight(0)
+                body.setVisible(False)
+                body.setEnabled(False)
+                self._eff.setOpacity(0.0)
+                self._set_arrow(0.0)
+            self._notify_layout()
+            if on != was:
+                self.toggled.emit(on)
+            return
+        if on:
+            body.setEnabled(True)
+            body.setVisible(True)
+            body.setMaximumHeight(16777215)
+            try:
+                target_h = max(1, int(body.sizeHint().height()))
+            except Exception:  # noqa: BLE001
+                target_h = max(1, body.height())
+            start_h = int(body.maximumHeight())
+            if start_h >= 16777215 or start_h < 0:
+                start_h = 0
+            start_h = max(0, min(start_h, target_h))
+            body.setMaximumHeight(start_h)
+            op_start, op_end = float(self._eff.opacity()), 1.0
+        else:
+            self._drop_focus_from_body()
+            start_h = int(body.height()) if body.isVisible() else 0
+            body.setMaximumHeight(max(0, start_h))
+            target_h = 0
+            op_start, op_end = float(self._eff.opacity()), 0.0
+        ang_start = float(self.header.angle)
+        ang_end = 90.0 if on else 0.0
+        self._sync_ancestor_layout()
+        arrow = QtCore.QVariantAnimation(self)
+        arrow.setDuration(self._duration)
+        arrow.setStartValue(ang_start)
+        arrow.setEndValue(ang_end)
+        arrow.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        arrow.valueChanged.connect(lambda v: self._set_arrow(float(v)))
+        pos = QtCore.QPropertyAnimation(body, b"maximumHeight", self)
+        pos.setDuration(self._duration)
+        pos.setStartValue(float(start_h))
+        pos.setEndValue(float(target_h))
+        pos.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        pos.valueChanged.connect(lambda _v: self._sync_ancestor_layout())
+        op = QtCore.QPropertyAnimation(self._eff, b"opacity", self)
+        op.setDuration(max(120, self._duration - 40))
+        op.setStartValue(float(op_start))
+        op.setEndValue(float(op_end))
+        op.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        self._arrow_anim, self._pos_anim, self._op_anim = arrow, pos, op
+        pos.finished.connect(lambda on=on, pos=pos: self._anim_done(on, pos))
+        arrow.start()
+        pos.start()
+        op.start()
+        if on != was:
+            self.toggled.emit(on)
+
+    def toggle(self):
+        self.set_expanded(not self.expanded, animate=True)
+
+    def reset_collapsed(self):
+        self.set_expanded(False, animate=False)
+
+
 class Toggle(QtWidgets.QWidget, Themed):
     """一行开关：左侧文字，右侧拨钮。
     # HOVER_TRIAL_01: 试片形态——44×26 轨道 + 20px 带阴影 knob，滑动用 ease_out 定时插值（无回弹）。
@@ -1057,6 +1332,18 @@ class Toggle(QtWidgets.QWidget, Themed):
         self._anim_t = 0.0
         if not self._timer.isActive():
             self._timer.start()
+
+    def set_on(self, on: bool, animate: bool = True):
+        """T03_SAVE_FAIL_ROLLBACK: 外部回写开关状态（用于保存失败时回退，不发射 changed）。"""
+        on = bool(on)
+        self.on = on
+        if animate:
+            self._start_anim(1.0 if on else 0.0)
+        else:
+            self._anim_from = self._anim_to = self._knob = 1.0 if on else 0.0
+            self._anim_t = 1.0
+            self._timer.stop()
+            repaint_all(self)
 
     def _tick(self):
         self._anim_t = min(1.0, self._anim_t + 1.0 / 11.0)
@@ -1323,10 +1610,10 @@ class SettingsPanel(QtWidgets.QWidget):
             sc = page if isinstance(page, ScrollArea) else page.findChild(ScrollArea)
             if sc is not None:
                 self._page_scrolls[route] = sc
-        # 兼容旧属性名（仅索引别名，不产生重复页面/入口）
-        self._island_settings_idx = self._page_stack_idx["appearance:island"]
-        self._card_idx = self._page_stack_idx["appearance:card"]
-        self._ap_page_idx = self._page_stack_idx["appearance:page"]
+        # 兼容旧属性名（T03 起 island/card/page 不再是独立页，统一指向外观页索引；不产生重复页面/入口）
+        self._island_settings_idx = self._page_stack_idx["appearance"]
+        self._card_idx = self._page_stack_idx["appearance"]
+        self._ap_page_idx = self._page_stack_idx["appearance"]
         self._update_idx = self._page_stack_idx["system:update"]
         self._report_idx = self._page_stack_idx["system:report"]
         self._about_idx = self._page_stack_idx["system:about"]
@@ -1354,7 +1641,8 @@ class SettingsPanel(QtWidgets.QWidget):
         return w
 
     def _page_appearance(self):
-        # THEME_PREVIEW: 主题改为两行圆角正方形预览（4 + 3）
+        """T03_APPEARANCE: 主题 / 灵动岛样式 / 展开方式 + 高级外观两级折叠（灵动岛、卡片、页面参数组）。"""
+        # THEME_PREVIEW: 主题两行圆角正方形预览（4 + 3）
         cur = self.cb["get_theme"]()
         self.theme_picker = ThemePicker(cur if cur in THEME_ORDER else "auto")
         self.theme_picker.picked.connect(lambda key: self.cb["theme"](key))
@@ -1367,27 +1655,160 @@ class SettingsPanel(QtWidgets.QWidget):
         cur_style = self.cb.get("get_style", lambda: "snap")()
         self.style_seg.set_index(STYLE_ORDER.index(cur_style) if cur_style in STYLE_ORDER else 0)
         self.style_seg.changed.connect(lambda i: self.cb.get("style", lambda s: None)(STYLE_ORDER[i]))
-        # T02_PLACEHOLDER_REMOVED: 按钮 / 胶囊占位子页移除（旧路由回外观）；保留有真实参数的三组入口（T03 改高级外观折叠）
-        self.island_entry = CategoryRow("__island__", "灵动岛", "island", "边缘白边粗细")
-        self.island_entry.clicked.connect(lambda _cid: self._open_island_settings())
-        self.card_entry = CategoryRow("__card__", "卡片", "card", "圆角 · G2 曲线 · 光效")
-        self.card_entry.clicked.connect(lambda _cid: self._open_card_settings())
-        self.page_entry = CategoryRow("__pages__", "页面", "apps", "展开宽度 · 圆角")
-        self.page_entry.clicked.connect(lambda _cid: self._open_appearance_pages())
+        # T03_ADV_APPEARANCE: 高级外观（第一级）→ 灵动岛 / 卡片 / 页面（第二级，默认全部折叠）
+        self.adv_appearance_section = CollapseSection("高级外观", level=0, duration=200,
+                                                     content_margins=(4, 0, 0, 6))
+        self.adv_appearance_section.setObjectName("adv_appearance_section")
+        self.adv_island_group = CollapseSection("灵动岛", level=1, duration=190,
+                                                content_margins=(14, 2, 6, 10))
+        self.adv_island_group.setObjectName("adv_island_group")
+        self.adv_card_group = CollapseSection("卡片", level=1, duration=190,
+                                              content_margins=(14, 2, 6, 10))
+        self.adv_card_group.setObjectName("adv_card_group")
+        self.adv_page_group = CollapseSection("页面", level=1, duration=190,
+                                              content_margins=(14, 2, 6, 10))
+        self.adv_page_group.setObjectName("adv_page_group")
+        self.adv_island_group.body_layout.addWidget(self._build_adv_island_content())
+        self.adv_card_group.body_layout.addWidget(self._build_adv_card_content())
+        self.adv_page_group.body_layout.addWidget(self._build_adv_page_content())
+        for grp in (self.adv_island_group, self.adv_card_group, self.adv_page_group):
+            self.adv_appearance_section.body_layout.addWidget(grp)
+        # 旧深链接锚点（island/card/page → appearance + adv:*）：展开后滚动到对应参数组
+        self._anchor_widgets["adv:island"] = self.adv_island_group
+        self._anchor_widgets["adv:card"] = self.adv_card_group
+        self._anchor_widgets["adv:page"] = self.adv_page_group
         page = self._wrap(Label("主题", 12, level=2), self.theme_picker,
                           Label("灵动岛样式", 12, level=2), self.style_seg,
                           Label("展开方式", 12, level=2), self.expand_seg,
-                          self.island_entry,
-                          self.card_entry, self.page_entry, None)
+                          8,
+                          self.adv_appearance_section, None)
         return self._scroll_wrap(page)
 
-    def _page_island_settings(self):
-        """ISLAND_SETTINGS_SUBPAGE: 外观 → 灵动岛（白边粗细及后续灵动岛外观参数）。"""
+    def _build_adv_island_content(self) -> QtWidgets.QWidget:
+        """高级外观 → 灵动岛参数组（1 项：白边粗细；保留原范围/精度/回调）。"""
         self.island_edge_slider = self._ui_slider(
             "island_edge_width", 0.0, 6.0, 1.2, lambda v: f"{v:.1f}px",
             "灵动岛与灵动球边缘白边粗细（0 = 关闭）")
-        return self._scroll_wrap(self._wrap(
-            Label("白边粗细", 12, level=2), self.island_edge_slider, None))
+        w = QtWidgets.QWidget()
+        w.setLayout(vbox(Label("白边粗细", 12, level=2), self.island_edge_slider,
+                         spacing=10, margins=(0, 0, 0, 0)))
+        return w
+
+    def _build_adv_card_content(self) -> QtWidgets.QWidget:
+        """高级外观 → 卡片参数组（12 项：液态玻璃 1 + 明暗 3 + 高光 5 + 圆角 3；保留原范围/精度/回调）。"""
+        # 圆角弧度（n）
+        self.card_n_slider = Slider(G.SLIDERS, height=34)
+        self._card_n_lo, self._card_n_hi = 2.2, 6.0
+        _n_now = max(self._card_n_lo, min(self._card_n_hi, float(self.cb.get("get_card_n", lambda: 3.5)())))
+        self.card_n_slider.set_value((_n_now - self._card_n_lo) / (self._card_n_hi - self._card_n_lo), animate=False)
+        self.card_n_slider.label = f"{_n_now:.1f}"
+        self.card_n_slider.setToolTip("卡片圆角弧度：越大越鼓，越小越接近圆弧（2.2–6.0）")
+        self.card_n_slider.moved.connect(lambda v: self._card_n_label(v))
+        self.card_n_slider.moved.connect(lambda v: self._mark_preview())
+        self.card_n_slider.moved.connect(lambda v: self.cb.get("preview_card_n", lambda n: None)(
+            self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
+        self.card_n_slider.released.connect(lambda v: self._guarded_save(
+            "card_n", self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
+        # CARD_TUNE_SLIDERS: 卡片外观全部参数（实时预览 + 松手保存）
+        s_rl = self._ui_slider("card_radius_large", 0.0, 88.0, 56.0, lambda v: f"{round(v)}px",
+                               "大卡（音乐 / 快捷 / 天气 / 股票 / 剪贴板 / 用量）圆角半径")
+        s_rs = self._ui_slider("card_radius_small", 0.0, 88.0, 48.0, lambda v: f"{round(v)}px",
+                               "正文卡（浮层 / 翻译 / 详情 / 控制）圆角半径")
+        s_st = self._ui_slider("card_scrim_top", 0.0, 255.0, 236.0, lambda v: f"{round(v)}",
+                               "卡片顶部压暗强度（0–255）")
+        s_sf = self._ui_slider("card_scrim_fade", 0.25, 1.0, 0.72, lambda v: f"{round(v * 100)}%",
+                               "暗部向下渐隐的终点位置")
+        s_gt = self._ui_slider("card_glow_top", 0.0, 255.0, 112.0, lambda v: f"{round(v)}",
+                               "顶端高光带强度")
+        s_gb = self._ui_slider("card_glow_bottom", 0.0, 255.0, 46.0, lambda v: f"{round(v)}",
+                               "底端高光带强度")
+        s_gw = self._ui_slider("card_glow_width", 0.4, 3.0, 1.1, lambda v: f"{v:.1f}px",
+                               "高光带线宽")
+        s_rgw = self._ui_slider("card_rim_glow_width", 0.0, 6.0, 1.6, lambda v: f"{v:.1f}px",
+                                "贴合镜边形状的内侧高光宽度（0 = 关闭）")
+        s_ra = self._ui_slider("card_rim_alpha", 0.0, 128.0, 30.0, lambda v: f"{round(v)}",
+                               "1px 细镜边强度")
+        s_gbl = self._ui_slider("card_glass_boost", -0.10, 0.30, 0.0, lambda v: f"{v:+.2f}",
+                                "卡片玻璃底亮度微调（负值更暗，正值更亮）")
+        self._card_sliders = {"card_radius_large": s_rl, "card_radius_small": s_rs,
+                              "card_scrim_top": s_st, "card_scrim_fade": s_sf,
+                              "card_glow_top": s_gt, "card_glow_bottom": s_gb,
+                              "card_glow_width": s_gw, "card_rim_glow_width": s_rgw,
+                              "card_rim_alpha": s_ra,
+                              "card_glass_boost": s_gbl}
+        # CARD_GLASS_TOGGLE: 液态玻璃效果开关；关闭时明暗/高光滑块组渐隐折叠（与重构前一致）
+        try:
+            _glass_on = float(self.cb.get("get_ui_param", lambda k, d: d)("card_glass_enabled", 1.0)) >= 0.5
+        except Exception:  # noqa: BLE001
+            _glass_on = True
+        self.card_glass_toggle = Toggle("液态玻璃效果", _glass_on)
+        self.card_glass_toggle.setFixedHeight(28)
+        self.card_glass_toggle.setMinimumWidth(0)
+        self.card_glass_toggle.setMaximumWidth(16777215)
+        self.card_glass_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                             QtWidgets.QSizePolicy.Policy.Fixed)
+        self.card_glass_toggle.changed.connect(self._on_card_glass_toggle)
+        fx = QtWidgets.QWidget()
+        fx.setLayout(vbox(Label("明暗调节", 12, level=2),
+                          Label("顶部压暗", 12, level=2), s_st,
+                          Label("暗部渐隐终点", 12, level=2), s_sf,
+                          Label("卡片亮度", 12, level=2), s_gbl,
+                          Label("高光调节", 12, level=2),
+                          Label("顶端高光", 12, level=2), s_gt,
+                          Label("底端高光", 12, level=2), s_gb,
+                          Label("高光线宽", 12, level=2), s_gw,
+                          Label("高光宽度", 12, level=2), s_rgw,
+                          Label("镜边强度", 12, level=2), s_ra,
+                          spacing=10, margins=(0, 0, 0, 0)))
+        self.card_fx_wrap = fx
+        self._card_fx_eff = None
+        self._card_fx_anim = None
+        if not _glass_on:
+            fx.setMaximumHeight(0)
+            fx.hide()
+        w = QtWidgets.QWidget()
+        w.setLayout(vbox(Label("基础效果", 12, level=2), self.card_glass_toggle,
+                         self.card_fx_wrap,
+                         Label("圆角调节", 12, level=2),
+                         Label("圆角弧度", 12, level=2), self.card_n_slider,
+                         Label("大卡圆角", 12, level=2), s_rl,
+                         Label("正文卡圆角", 12, level=2), s_rs,
+                         spacing=10, margins=(0, 0, 0, 0)))
+        return w
+
+    def _build_adv_page_content(self) -> QtWidgets.QWidget:
+        """高级外观 → 页面参数组（2 项：展开宽度、圆角；保留原范围/步进/精度/回调）。"""
+        self.width_slider = Slider(G.SLIDERS, height=34)
+        _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
+        # WIDTH_MIN_41_CELLS: 下限 41 格（导航按钮放得下）；4 格（dev.grid_step*4）为步进
+        _w_lo = max(41.0 * float(self.cb.get("get_grid_step", lambda: 20)() or 20), 420.0)
+        _w_hi = 1140.0
+        self._w_lo = _w_lo
+        self._w_hi = _w_hi
+        _w_v = max(0.0, min(1.0, (_w_now - _w_lo) / (_w_hi - _w_lo)))
+        self.width_slider.set_value(_w_v, animate=False)
+        self.width_slider.label = f"{round(_w_now)}px"
+        self.width_slider.moved.connect(lambda v: self._width_label(v))
+        self.width_slider.moved.connect(lambda v: self._mark_preview())
+        self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(
+            _w_lo + v * (_w_hi - _w_lo)))
+        self.width_slider.released.connect(lambda v: self._guarded_save(
+            "expand_width", _w_lo + v * (_w_hi - _w_lo)))
+        self.corner_slider = Slider(G.SLIDERS, height=34)
+        _corner_now = max(0.0, min(60.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
+        self.corner_slider.set_value(_corner_now / 60.0, animate=False)
+        self.corner_slider.label = f"{round(_corner_now)}px"
+        self.corner_slider.moved.connect(lambda v: self._corner_label(v))
+        self.corner_slider.moved.connect(lambda v: self._mark_preview())
+        self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(
+            v * 60.0))
+        self.corner_slider.released.connect(lambda v: self._guarded_save(
+            "corner_radius", v * 60.0))
+        w = QtWidgets.QWidget()
+        w.setLayout(vbox(Label("展开宽度", 12, level=2), self.width_slider,
+                         Label("圆角", 12, level=2), self.corner_slider,
+                         spacing=10, margins=(0, 0, 0, 0)))
+        return w
 
     def _page_home(self):
         """HOME_CUSTOM: 主页自定义——各区块显示开关。"""
@@ -1424,19 +1845,124 @@ class SettingsPanel(QtWidgets.QWidget):
         s.label = fmt(cur)
         if tip:
             s.setToolTip(tip)
+        meta = getattr(self, "_ui_slider_meta", None)
+        if meta is None:
+            meta = {}
+            self._ui_slider_meta = meta
+        meta[key] = (s, lo, hi, default, fmt)
 
         def _moved(v, s=s, key=key, lo=lo, hi=hi, fmt=fmt):
             val = lo + v * (hi - lo)
             s.label = fmt(val)
             s.update()
+            self._mark_preview()
             self.cb.get("preview_ui_param", lambda k, x: None)(key, val)
 
         def _released(v, key=key, lo=lo, hi=hi):
-            self.cb.get("ui_param", lambda k, x: None)(key, lo + v * (hi - lo))
+            self._guarded_save("ui_param", key, lo + v * (hi - lo))
 
         s.moved.connect(_moved)
         s.released.connect(_released)
         return s
+
+    def _mark_preview(self):
+        self._preview_active = True
+
+    def _guarded_save(self, key: str, *args):
+        """T03_SAVE_FAIL_ROLLBACK: 保存配置；失败时回退预览、恢复控件显示并提示用户。"""
+        cb = self.cb.get(key)
+        if not callable(cb):
+            self._preview_active = False
+            return True
+        try:
+            cb(*args)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._discard_previews()
+            self._notify_save_failed(exc)
+            return False
+        self._preview_active = False
+        return True
+
+    def _notify_save_failed(self, exc):
+        cb = self.cb.get("notify_save_error")
+        if callable(cb):
+            try:
+                cb(str(exc))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _discard_previews(self):
+        """T03_PREVIEW_LAYER: 取消未完成拖动并丢弃未保存预览，控件与运行时恢复到持久化值。"""
+        sliders = []
+        try:
+            sliders = self.findChildren(Slider)
+        except RuntimeError:
+            sliders = []
+        dragging = False
+        for s in sliders:
+            try:
+                dragging = dragging or bool(s.dragging)
+                s.cancel_drag()
+            except RuntimeError:
+                pass
+        if not dragging and not getattr(self, "_preview_active", False):
+            return
+        self._preview_active = False
+        cb = self.cb.get("discard_previews")
+        if callable(cb):
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        self._refresh_preview_controls()
+
+    def _refresh_preview_controls(self):
+        """按持久化配置重新同步预览类控件（滑块位置/标签），避免残留预览显示。"""
+        def _num(getter, default):
+            try:
+                return float(self.cb.get(getter, lambda: default)())
+            except Exception:  # noqa: BLE001
+                return float(default)
+        for key, meta in getattr(self, "_ui_slider_meta", {}).items():
+            try:
+                s, lo, hi, default, fmt = meta
+                cur = float(self.cb.get("get_ui_param", lambda k, d: d)(key, default))
+                cur = max(lo, min(hi, cur))
+                s.set_value((cur - lo) / (hi - lo), animate=False)
+                s.label = fmt(cur)
+                s.update()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            s = getattr(self, "card_n_slider", None)
+            if s is not None:
+                lo, hi = self._card_n_lo, self._card_n_hi
+                cur = max(lo, min(hi, _num("get_card_n", 3.5)))
+                s.set_value((cur - lo) / (hi - lo), animate=False)
+                s.label = f"{cur:.1f}"
+                s.update()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            s = getattr(self, "width_slider", None)
+            if s is not None:
+                lo, hi = self._w_lo, self._w_hi
+                cur = max(lo, min(hi, _num("get_expand_width", 660.0)))
+                s.set_value((cur - lo) / (hi - lo), animate=False)
+                s.label = f"{round(cur)}px"
+                s.update()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            s = getattr(self, "corner_slider", None)
+            if s is not None:
+                cur = max(0.0, min(60.0, _num("get_corner_radius", 30.0)))
+                s.set_value(cur / 60.0, animate=False)
+                s.label = f"{round(cur)}px"
+                s.update()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _scroll_wrap(self, content: QtWidgets.QWidget) -> QtWidgets.QWidget:
         """外观页控件变多后放进透明滚动区，窗口尺寸不变。"""
@@ -1465,85 +1991,13 @@ class SettingsPanel(QtWidgets.QWidget):
         self.corner_slider.label = f"{round(v * 60)}px"
         self.corner_slider.update()
 
-    def _page_card(self):
-        """CARD_SETTINGS_SUBPAGE: 外观 → 卡片：全部卡片外观参数。"""
-        self.card_n_slider = Slider(G.SLIDERS, height=34)
-        self._card_n_lo, self._card_n_hi = 2.2, 6.0
-        _n_now = max(self._card_n_lo, min(self._card_n_hi, float(self.cb.get("get_card_n", lambda: 3.5)())))
-        self.card_n_slider.set_value((_n_now - self._card_n_lo) / (self._card_n_hi - self._card_n_lo), animate=False)
-        self.card_n_slider.label = f"{_n_now:.1f}"
-        self.card_n_slider.setToolTip("卡片圆角弧度：越大越鼓，越小越接近圆弧（2.2–6.0）")
-        self.card_n_slider.moved.connect(lambda v: self._card_n_label(v))
-        self.card_n_slider.moved.connect(lambda v: self.cb.get("preview_card_n", lambda n: None)(
-            self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
-        self.card_n_slider.released.connect(lambda v: self.cb.get("card_n", lambda n: None)(
-            self._card_n_lo + v * (self._card_n_hi - self._card_n_lo)))
-        # CARD_TUNE_SLIDERS: 卡片外观全部参数（设置 → 外观 → 卡片，实时预览 + 松手保存）
-        s_rl = self._ui_slider("card_radius_large", 0.0, 88.0, 56.0, lambda v: f"{round(v)}px",
-                               "大卡（音乐 / 快捷 / 天气 / 股票 / 剪贴板 / 用量）圆角半径")
-        s_rs = self._ui_slider("card_radius_small", 0.0, 88.0, 48.0, lambda v: f"{round(v)}px",
-                               "正文卡（浮层 / 翻译 / 详情 / 控制）圆角半径")
-        s_st = self._ui_slider("card_scrim_top", 0.0, 255.0, 236.0, lambda v: f"{round(v)}",
-                               "卡片顶部压暗强度（0–255）")
-        s_sf = self._ui_slider("card_scrim_fade", 0.25, 1.0, 0.72, lambda v: f"{round(v * 100)}%",
-                               "暗部向下渐隐的终点位置")
-        s_gt = self._ui_slider("card_glow_top", 0.0, 255.0, 112.0, lambda v: f"{round(v)}",
-                               "顶端高光带强度")
-        s_gb = self._ui_slider("card_glow_bottom", 0.0, 255.0, 46.0, lambda v: f"{round(v)}",
-                               "底端高光带强度")
-        s_gw = self._ui_slider("card_glow_width", 0.4, 3.0, 1.1, lambda v: f"{v:.1f}px",
-                               "高光带线宽")
-        s_rgw = self._ui_slider("card_rim_glow_width", 0.0, 6.0, 1.6, lambda v: f"{v:.1f}px",
-                                "贴合镜边形状的内侧高光宽度（0 = 关闭）")
-        s_ra = self._ui_slider("card_rim_alpha", 0.0, 128.0, 30.0, lambda v: f"{round(v)}",
-                               "1px 细镜边强度")
-        s_gbl = self._ui_slider("card_glass_boost", -0.10, 0.30, 0.0, lambda v: f"{v:+.2f}",
-                                "卡片玻璃底亮度微调（负值更暗，正值更亮）")
-        self._card_sliders = {"card_radius_large": s_rl, "card_radius_small": s_rs,
-                              "card_scrim_top": s_st, "card_scrim_fade": s_sf,
-                              "card_glow_top": s_gt, "card_glow_bottom": s_gb,
-                              "card_glow_width": s_gw, "card_rim_glow_width": s_rgw,
-                              "card_rim_alpha": s_ra,
-                              "card_glass_boost": s_gbl}
-        # CARD_GLASS_TOGGLE: 液态玻璃效果开关；关闭时光效滑块渐隐折叠
-        try:
-            _glass_on = float(self.cb.get("get_ui_param", lambda k, d: d)("card_glass_enabled", 1.0)) >= 0.5
-        except Exception:  # noqa: BLE001
-            _glass_on = True
-        self.card_glass_toggle = Toggle("液态玻璃效果", _glass_on)
-        self.card_glass_toggle.setFixedHeight(28)
-        self.card_glass_toggle.setMinimumWidth(0)
-        self.card_glass_toggle.setMaximumWidth(16777215)
-        self.card_glass_toggle.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
-                                             QtWidgets.QSizePolicy.Policy.Fixed)
-        self.card_glass_toggle.changed.connect(self._on_card_glass_toggle)
-        fx = QtWidgets.QWidget()
-        fx.setLayout(vbox(Label("顶部压暗", 12, level=2), s_st,
-                          Label("暗部渐隐终点", 12, level=2), s_sf,
-                          Label("顶端高光", 12, level=2), s_gt,
-                          Label("底端高光", 12, level=2), s_gb,
-                          Label("高光线宽", 12, level=2), s_gw,
-                          Label("高光宽度", 12, level=2), s_rgw,
-                          Label("镜边强度", 12, level=2), s_ra,
-                          Label("卡片亮度", 12, level=2), s_gbl,
-                          spacing=10, margins=(0, 0, 0, 0)))
-        self.card_fx_wrap = fx
-        self._card_fx_eff = None
-        self._card_fx_anim = None
-        if not _glass_on:
-            fx.setMaximumHeight(0)
-            fx.hide()
-        page = self._wrap(self.card_glass_toggle, fx,
-                          Label("圆角弧度", 12, level=2), self.card_n_slider,
-                          Label("圆角·大卡", 12, level=2), s_rl,
-                          Label("圆角·正文卡", 12, level=2), s_rs, None)
-        return self._scroll_wrap(page)
-
     def _on_card_glass_toggle(self, on: bool):
-        try:
-            self.cb.get("ui_param", lambda k, x: None)("card_glass_enabled", 1.0 if on else 0.0)
-        except Exception:  # noqa: BLE001
-            pass
+        if not self._guarded_save("ui_param", "card_glass_enabled", 1.0 if on else 0.0):
+            try:
+                self.card_glass_toggle.set_on(not on)
+            except Exception:  # noqa: BLE001
+                pass
+            return
         self._animate_card_fx(bool(on))
 
     def _animate_card_fx(self, on: bool):
@@ -1644,31 +2098,6 @@ class SettingsPanel(QtWidgets.QWidget):
         on = self._page_sorting
         self.page_list.set_sorting(on)
         self.sort_btn.set_text("完成" if on else "排序")
-
-    def _page_appearance_page(self):
-        """APPEARANCE_PAGES_SUBPAGE: 外观 → 页面 子页（展开宽度 + 圆角调节 + 后续页面相关新功能）。"""
-        # APPEARANCE_WIDTH_MOVE: 展开宽度从外观主页移入「外观 → 页面」子页
-        self.width_slider = Slider(G.SLIDERS, height=34)
-        _w_now = float(self.cb.get("get_expand_width", lambda: 660.0)())
-        # WIDTH_MIN_41_CELLS: 下限 41 格（导航按钮放得下）；4 格（dev.grid_step*4）为步进
-        _w_lo = max(41.0 * float(self.cb.get("get_grid_step", lambda: 20)() or 20), 420.0)
-        _w_hi = 1140.0
-        self._w_lo = _w_lo
-        self._w_hi = _w_hi
-        self.width_slider.set_value((_w_now - _w_lo) / (_w_hi - _w_lo), animate=False)
-        self.width_slider.label = f"{round(_w_now)}px"
-        self.width_slider.moved.connect(lambda v: self._width_label(v))
-        self.width_slider.moved.connect(lambda v: self.cb.get("preview_expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
-        self.width_slider.released.connect(lambda v: self.cb.get("expand_width", lambda w: None)(_w_lo + v * (_w_hi - _w_lo)))
-        self.corner_slider = Slider(G.SLIDERS, height=34)
-        _corner_now = max(0.0, min(60.0, float(self.cb.get("get_corner_radius", lambda: 30)())))
-        self.corner_slider.set_value(_corner_now / 60.0, animate=False)
-        self.corner_slider.label = f"{round(_corner_now)}px"
-        self.corner_slider.moved.connect(lambda v: self._corner_label(v))
-        self.corner_slider.moved.connect(lambda v: self.cb.get("preview_corner_radius", lambda r: None)(v * 60.0))
-        self.corner_slider.released.connect(lambda v: self.cb.get("corner_radius", lambda r: None)(v * 60.0))
-        return self._wrap(Label("展开宽度", 12, level=2), self.width_slider,
-                          Label("圆角", 12, level=2), self.corner_slider, None)
 
     def _page_behavior(self):
         self.t_pt = Toggle("可穿透", self.cb["get_passthrough"]())
@@ -2931,11 +3360,50 @@ class SettingsPanel(QtWidgets.QWidget):
             return rows.get(fid) or rows.get("add:" + fid)
         return None
 
+    def _expand_advanced_for_anchor(self, group_key: str) -> None:
+        """T03_DEEPLINK: 旧 island/card/page 深链接 → 展开高级外观与目标参数组（不改配置）。"""
+        adv = getattr(self, "adv_appearance_section", None)
+        if adv is None:
+            return
+        group = {"island": getattr(self, "adv_island_group", None),
+                 "card": getattr(self, "adv_card_group", None),
+                 "page": getattr(self, "adv_page_group", None)}.get(str(group_key or ""))
+        if not adv.expanded:
+            adv.set_expanded(True, animate=False)
+        if group is not None and not group.expanded:
+            group.set_expanded(True, animate=False)
+        try:
+            self.layout().activate()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.stack.currentWidget().updateGeometry()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _scroll_to_adv_group(self, route: str, anchor) -> None:
+        if getattr(self, "_route", None) != route:
+            return
+        sc = self._page_scrolls.get(route)
+        group = self._resolve_anchor_widget(anchor)
+        if sc is None or group is None:
+            return
+        try:
+            bar = sc.verticalScrollBar()
+            y = group.mapTo(sc.inner, QtCore.QPoint(0, 0)).y()
+            bar.setValue(max(bar.minimum(), min(bar.maximum(), int(y - 6))))
+        except RuntimeError:
+            pass
+
     def _restore_scroll_or_anchor(self, route: str, anchor) -> None:
         if getattr(self, "_route", None) != route:
             return
         sc = self._page_scrolls.get(route)
         if sc is None:
+            return
+        if anchor and str(anchor).startswith("adv:"):
+            self._expand_advanced_for_anchor(str(anchor).split(":", 1)[1])
+            QtCore.QTimer.singleShot(0, lambda r=route, a=anchor: self._scroll_to_adv_group(r, a))
             return
         try:
             bar = sc.verticalScrollBar()
@@ -3101,9 +3569,38 @@ class SettingsPanel(QtWidgets.QWidget):
             self._anim.finished.connect(after)
         self._anim.start()
 
+    def _reset_appearance_fold_on_reopen(self) -> None:
+        """T03_FOLD_RESET: 每次重新打开设置面板时，高级外观与三个参数组恢复默认折叠（仅界面临时状态）。"""
+        adv = getattr(self, "adv_appearance_section", None)
+        if adv is None:
+            return
+        for grp in (getattr(self, "adv_page_group", None),
+                    getattr(self, "adv_card_group", None),
+                    getattr(self, "adv_island_group", None)):
+            if grp is not None:
+                grp.reset_collapsed()
+        adv.reset_collapsed()
+        self._scroll_positions["appearance"] = 0
+        sc = getattr(self, "_page_scrolls", {}).get("appearance")
+        if sc is not None:
+            try:
+                sc.verticalScrollBar().setValue(0)
+            except RuntimeError:
+                pass
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._preview_active = False
+        self._reset_appearance_fold_on_reopen()
+
+    def hideEvent(self, e):
+        self._discard_previews()
+        super().hideEvent(e)
+
     def fade_out(self):
         if not self.isVisible():
             return
+        self._discard_previews()
         self._save_pos()
         self._fade(self.windowOpacity(), 0.0, 150, self.hide)
 

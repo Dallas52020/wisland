@@ -730,6 +730,8 @@ class Config(QtCore.QObject):
         self.last_backup = ""
         self.last_migration: dict = {}
         self.data: dict = copy.deepcopy(DEFAULTS)
+        # T03_PREVIEW_LAYER: 预览值只在内存生效，保存时写回持久化快照，避免被其他保存操作误写盘
+        self._previews: dict[str, tuple[bool, object]] = {}
         self.load()
 
     # ---------- 备份 / 原子写入 ----------
@@ -800,6 +802,7 @@ class Config(QtCore.QObject):
             candidate, report = validate_and_migrate({}, source="fresh")
             self.last_migration = report
             self.data = candidate
+            self._previews.clear()
             try:
                 self.save()
             except Exception as e:  # noqa: BLE001
@@ -837,11 +840,85 @@ class Config(QtCore.QObject):
                 report["error"] = msg
                 return False
         self.data = candidate
+        self._previews.clear()
         return True
+
+    # ---------- T03_PREVIEW_LAYER: 预览层 ----------
+    @staticmethod
+    def _put_into(root: dict, parts: list[str], value) -> None:
+        cur = root
+        for part in parts[:-1]:
+            if not isinstance(cur.get(part), dict):
+                cur[part] = {}
+            cur = cur[part]
+        cur[parts[-1]] = value
+
+    @staticmethod
+    def _del_from(root: dict, parts: list[str]) -> None:
+        stack = []
+        cur = root
+        for part in parts[:-1]:
+            if not isinstance(cur, dict) or part not in cur:
+                return
+            stack.append((cur, part))
+            cur = cur[part]
+        if isinstance(cur, dict):
+            cur.pop(parts[-1], None)
+        for parent, key in reversed(stack):
+            child = parent.get(key)
+            if isinstance(child, dict) and not child:
+                parent.pop(key, None)
+            else:
+                break
+
+    def _get_path(self, key: str):
+        cur = self.data
+        for part in key.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return False, None
+            cur = cur[part]
+        return True, copy.deepcopy(cur)
+
+    def preview_keys(self) -> list[str]:
+        with self._lock:
+            return list(self._previews.keys())
+
+    def has_previews(self) -> bool:
+        with self._lock:
+            return bool(self._previews)
+
+    def set_preview(self, key: str, value):
+        """写入内存预览值（不写盘）；首次预览时记录持久化原值，供 clear_preview / save 还原。"""
+        key = str(key)
+        with self._lock:
+            if key not in self._previews:
+                exists, old = self._get_path(key)
+                self._previews[key] = (exists, old)
+            self._put_into(self.data, key.split("."), copy.deepcopy(value))
+
+    def clear_preview(self, key: str | None = None):
+        """撤销指定 key（或全部）预览，内存恢复为持久化原值。"""
+        with self._lock:
+            keys = list(self._previews) if key is None else ([key] if key in self._previews else [])
+            for k in keys:
+                exists, old = self._previews.pop(k)
+                if exists:
+                    self._put_into(self.data, k.split("."), copy.deepcopy(old))
+                else:
+                    self._del_from(self.data, k.split("."))
+
+    def _persisted_snapshot(self) -> dict:
+        snap = copy.deepcopy(self.data)
+        for k, (exists, old) in self._previews.items():
+            if exists:
+                self._put_into(snap, k.split("."), copy.deepcopy(old))
+            else:
+                self._del_from(snap, k.split("."))
+        return snap
 
     def save(self):
         with self._lock:
-            text = self._serialize(self.data)
+            text = self._serialize(self._persisted_snapshot())
         tmp = CONFIG_PATH.with_suffix(".tmp")
         try:
             tmp.write_text(text, encoding="utf-8")
@@ -868,6 +945,9 @@ class Config(QtCore.QObject):
             section = parts[0]
             had_section = section in self.data
             old_section = copy.deepcopy(self.data.get(section)) if had_section else None
+            prev_record = None
+            if save and key in self._previews:
+                prev_record = self._previews.pop(key)
             cur = self.data
             for part in parts[:-1]:
                 if not isinstance(cur.get(part), dict):
@@ -882,6 +962,8 @@ class Config(QtCore.QObject):
                         self.data[section] = old_section
                     else:
                         self.data.pop(section, None)
+                    if prev_record is not None:
+                        self._previews[key] = prev_record
                     raise
 
     def set_dev_enabled(self, on: bool):
@@ -935,11 +1017,14 @@ class Config(QtCore.QObject):
             except Exception as e:  # noqa: BLE001
                 raise OSError(f"备份当前配置失败：{e}") from e
         with self._lock:
+            old_previews = dict(self._previews)
             self.data = copy.deepcopy(DEFAULTS)
+            self._previews.clear()
             try:
                 self.save()
             except Exception:
                 self.data = old
+                self._previews = old_previews
                 raise
         self.changed.emit()
 
@@ -957,11 +1042,14 @@ class Config(QtCore.QObject):
                 raise OSError(f"备份当前配置失败：{e}") from e
         with self._lock:
             old = copy.deepcopy(self.data)
+            old_previews = dict(self._previews)
             self.data = candidate
+            self._previews.clear()
             try:
                 self.save()
             except Exception:
                 self.data = old
+                self._previews = old_previews
                 raise
         self.changed.emit()
 

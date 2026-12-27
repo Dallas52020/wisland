@@ -599,6 +599,9 @@ class Island(QtWidgets.QWidget):
         w = float(max(self._width_min(), min(1140.0, w)))
         if save:
             cfg.set("island.expand_width", int(round(w)))
+        else:
+            # T03_WIDTH_PREVIEW: 预览走独立预览层，实时生效且不会进入持久化配置
+            cfg.set_preview("island.expand_width", int(round(w)))
         self.resize(self._win_w(), WIN_H)
         if self.expanded:
             # 展开态：直接重定形状弹簧目标，整页宽度跟着滑块实时变
