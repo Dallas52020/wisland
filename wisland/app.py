@@ -110,21 +110,62 @@ def fix_autostart():
     cur = _registered_autostart().casefold()
     old_python = str(ROOT / ".venv" / "Scripts" / "pythonw.exe").casefold()
     if old_python in cur and str(ROOT / "run.pyw").casefold() in cur:
-        try:
-            set_autostart(True)
-        except OSError:
-            pass
+        apply_autostart(True)
 
 
-def set_autostart(on: bool):
+def _write_autostart_reg(on: bool):
+    """底层注册表写入（不吞异常）；由 apply_autostart / set_autostart 调用。"""
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
             winreg.SetValueEx(k, "wisland", 0, winreg.REG_SZ, _autostart_cmd())
-        elif autostart_enabled():
+        else:
             try:
                 winreg.DeleteValue(k, "wisland")
-            except OSError:
+            except FileNotFoundError:
                 pass
+
+
+def set_autostart(on: bool):
+    """写入开机自启注册表；目标与真实状态一致时不写，失败抛出 OSError（不静默忽略）。"""
+    on = bool(on)
+    if autostart_enabled() == on:
+        return
+    _write_autostart_reg(on)
+
+
+def apply_autostart(on: bool) -> tuple[bool, str]:
+    """T08R2_AUTOSTART: 设置开机自启并回读真实注册表状态校验。
+
+    - 目标与当前真实状态一致时直接成功，不写注册表（未改变选项不产生无必要写入）；
+    - 写入异常不向上抛出，返回 (False, 简短原因)，并重新读取真实状态供界面同步；
+    - 写入后回读与目标不一致也视为失败，不误报成功。
+    """
+    on = bool(on)
+    try:
+        cur = autostart_enabled()
+    except Exception:  # noqa: BLE001
+        cur = False
+    if cur == on:
+        return True, ""
+    err = ""
+    try:
+        _write_autostart_reg(on)
+    except PermissionError:
+        err = "权限不足，无法修改开机自启"
+    except OSError as exc:
+        detail = _safe_error_text(str(exc), 24) if str(exc) else ""
+        err = "无法修改开机自启设置" + (f"（{detail}）" if detail else "")
+    except Exception as exc:  # noqa: BLE001
+        err = f"无法修改开机自启设置（{_safe_error_text(str(exc), 24)}）"
+    try:
+        actual = autostart_enabled()
+    except Exception:  # noqa: BLE001
+        actual = False
+    if actual == on:
+        return True, ""
+    if not err:
+        err = "开机自启设置未生效（注册表状态与目标不一致）"
+    return False, err
 
 
 def main():
@@ -881,7 +922,7 @@ def main():
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
         a.triggered.connect(lambda: island.set_capture_visible(not island.capture_visible()))
         a = menu.addAction(("✓  " if autostart_enabled() else "    ") + "开机自启")
-        a.triggered.connect(lambda: set_autostart(not autostart_enabled()))
+        a.triggered.connect(lambda: _set_autostart_action(not autostart_enabled()))
         menu.addAction("打开数据目录").triggered.connect(lambda: os.startfile(str(DATA_DIR)))  # noqa: S606
         menu.addSeparator()
         menu.addAction("退出 灵动小鲸").triggered.connect(app.quit)
@@ -1163,6 +1204,28 @@ def main():
         with cfg.auto_write():
             cfg.set("settings.win_pos", list(v) if v is not None else None)
 
+    def _set_autostart_action(on: bool) -> bool:
+        """T08R2_AUTOSTART: 行为设置/托盘修改开机自启：失败时提示并把开关同步回真实注册表状态。"""
+        ok, msg = apply_autostart(bool(on))
+        try:
+            actual = bool(autostart_enabled())
+        except Exception:  # noqa: BLE001
+            actual = False
+        try:
+            sp = settings_panel
+            t = getattr(sp, "t_auto", None)
+            if t is not None and bool(getattr(t, "on", None)) != actual:
+                t.set_on(actual, animate=False)
+        except Exception:  # noqa: BLE001
+            pass
+        if not ok:
+            try:
+                island.activity({"glyph": G.GEAR, "title": "开机自启设置失败",
+                                 "sub": _safe_error_text(msg or "无法修改开机自启设置", 48)}, 4.2)
+            except Exception:  # noqa: BLE001
+                pass
+        return bool(ok)
+
     settings_cb = {
         "get_theme": lambda: cfg.get("island.theme", "auto"),
         "theme": lambda m: (cfg.set("island.theme", m), theme.set_mode(m)),
@@ -1199,7 +1262,7 @@ def main():
         "win_pos": _save_win_pos,
         "get_always_on_top": lambda: bool(island.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint),
         "always_on_top": lambda on: (cfg.set("island.always_on_top", on), island.set_always_on_top(on)),
-        "autostart": set_autostart,
+        "autostart": _set_autostart_action,
         "show_onboarding": lambda: show_onboarding(True, manual=True),
         "rerun_onboarding": lambda: rerun_onboarding(),
         "get_onboarding_status": lambda: get_onboarding_status(),
@@ -1493,11 +1556,16 @@ def main():
             island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"), save=False)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+        auto_err = ""
         if "autostart" in (values or {}):
-            try:
-                set_autostart(bool(values["autostart"]))
-            except OSError:
-                pass
+            # T08R2_AUTOSTART: 失败不静默忽略；其他引导设置与完成状态已保存，不因自启失败重跑引导
+            ok_auto, auto_msg = apply_autostart(bool(values["autostart"]))
+            if not ok_auto:
+                auto_err = auto_msg or "无法修改开机自启设置"
+        try:
+            actual_auto = bool(autostart_enabled())
+        except Exception:  # noqa: BLE001
+            actual_auto = False
         try:
             sp = settings_panel
             cur = str(cfg.get("island.theme", "auto") or "auto")
@@ -1508,8 +1576,17 @@ def main():
             sp.style_seg.set_index(_SO.index(cur_style) if cur_style in _SO else 0, emit=False)
             cur_exp = str(cfg.get("island.expand_mode", "hover") or "hover")
             sp.expand_seg.set_index(_EO.index(cur_exp) if cur_exp in _EO else 0, emit=False)
+            t_auto = getattr(sp, "t_auto", None)
+            if t_auto is not None and "autostart" in (values or {}):
+                t_auto.set_on(actual_auto, animate=False)
         except Exception:  # noqa: BLE001
             pass
+        if auto_err:
+            try:
+                island.activity({"glyph": G.GEAR, "title": "开机自启设置失败",
+                                 "sub": _safe_error_text(auto_err, 48)}, 4.4)
+            except Exception:  # noqa: BLE001
+                pass
         island._kick()
         island.update()
         return True
