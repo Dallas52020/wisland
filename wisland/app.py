@@ -863,6 +863,8 @@ def main():
             compact.set_view(str(cfg.get("island.compact_view", "clock") or "clock"))
         except Exception:  # noqa: BLE001
             pass
+        # T10R2: 同步收起态灵动球运行态（挂载/当前功能/循环/总开关）；回滚与重载都经过这里
+        _ball_refresh_runtime()
         P["home"].build_launcher()
         P["home"].apply_home_cfg()
         island.register_hotkeys()
@@ -879,15 +881,19 @@ def main():
             w.update()
 
     def _restore_panel_best_effort(panel):
+        """原地同步设置面板；失败时重建。返回设置界面是否确实恢复成功。"""
+        if panel is not None:
+            try:
+                panel.sync_from_config()
+                return True
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         try:
-            panel.sync_from_config()
-            return
+            newp = rebuild_settings_panel(force_rebuild=True)
+            return newp is not None
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-        try:
-            rebuild_settings_panel(force_rebuild=True)
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
+            return False
 
     def reload_cfg():
         # T01_RELOAD_TX + T07_RELOAD: 校验/迁移失败或同步失败时保留上次有效配置与界面状态，不误报成功
@@ -1491,28 +1497,64 @@ def main():
         ctx.preset_status = (True, f"导出成功：已导出 {len(data['items'])} 项设置")
         return ctx.preset_status
 
-    def _restore_import_snapshot(prev_data: dict, prev_previews: dict):
-        """T10: 导入后运行态/界面同步失败时，完整恢复导入前的内存配置、磁盘配置、运行态与设置界面。"""
+    def _import_backup_usable(backup_path) -> bool:
+        """T10R2: 仅当导入前备份文件确实存在且可解析为有效配置对象时，才允许提示“已保留备份”。"""
+        try:
+            if not backup_path:
+                return False
+            import json as _json
+            from pathlib import Path as _BP
+            bp = _BP(str(backup_path))
+            if not bp.is_file():
+                return False
+            data = _json.loads(bp.read_text(encoding="utf-8"))
+            return isinstance(data, dict) and bool(data)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _restore_import_snapshot(prev_data: dict, prev_previews: dict, backup_path=None):
+        """T10R2: 导入失败回滚并分别返回内存/磁盘/运行态/设置界面的真实恢复结果。"""
+        res = {"mem": False, "disk": False, "runtime": False, "panel": False}
         try:
             cfg.data = copy.deepcopy(prev_data)
             cfg._previews = copy.deepcopy(prev_previews)
             cfg.load_error = ""
             cfg.load_error_kind = ""
-            cfg._write_json_atomic(cfg._persisted_snapshot())
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            return False, str(exc)
-        rt_ok = True
-        try:
-            _apply_runtime_from_cfg()
-        except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            rt_ok = False
-        try:
-            _restore_panel_best_effort(settings_panel)
+            res["mem"] = True
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-        return rt_ok, ""
+        if res["mem"]:
+            try:
+                cfg._write_json_atomic(cfg._persisted_snapshot())
+                res["disk"] = True
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+            try:
+                _apply_runtime_from_cfg()
+                res["runtime"] = True
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        try:
+            res["panel"] = bool(_restore_panel_best_effort(settings_panel))
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+            res["panel"] = False
+        backup_ok = _import_backup_usable(backup_path) if backup_path else False
+        return res, backup_ok
+
+    def _restore_import_message(res: dict, backup_ok: bool) -> str:
+        """T10R2: 按真实恢复结果生成准确、简短的失败提示，不掩盖不完整恢复。"""
+        if not (res.get("mem") and res.get("disk")):
+            if backup_ok:
+                return "导入失败，配置恢复失败，已保留备份。"
+            return "导入失败，配置恢复失败；未能确认有效备份，请检查磁盘权限或重新打开软件。"
+        if res.get("runtime") and res.get("panel"):
+            return "导入失败，已恢复原有设置。"
+        if not res.get("panel"):
+            if not res.get("runtime"):
+                return "原有设置已恢复，但部分运行状态未完全恢复，请重新打开设置或重启软件。"
+            return "原有设置已恢复，请重新打开设置。"
+        return "原有设置已恢复，但部分运行状态未完全恢复，请重启软件。"
 
     def import_settings_preset(path: str):
         from pathlib import Path as _Path
@@ -1539,25 +1581,34 @@ def main():
         prev_data = copy.deepcopy(cfg.data)
         prev_previews = copy.deepcopy(cfg._previews)
         try:
-            report, _backup_path = apply_preset(cfg, result, DATA_DIR / "config_backups")
+            report, backup_path = apply_preset(cfg, result, DATA_DIR / "config_backups")
         except Exception as exc:  # noqa: BLE001
             ctx.preset_status = (False, f"导入失败：{_safe_error_text(str(exc), 80)}；现有配置未被破坏")
             return ctx.preset_status
         runtime_ok = apply_preset_runtime()
         if not runtime_ok:
-            # T10: 运行态/设置界面同步失败 → 完整回滚到导入前（磁盘/内存/运行态/界面/本机凭据）
-            rb_ok, rb_msg = _restore_import_snapshot(prev_data, prev_previews)
-            if rb_ok:
-                msg = "导入失败：运行态或设置界面同步失败，已恢复导入前配置"
-            else:
-                msg = "导入失败：运行态或设置界面同步失败，恢复导入前配置时出现异常，请重试「重载配置」"
-            if rb_msg:
-                msg += f"（{_safe_error_text(rb_msg, 40)}）"
+            # T10R2: 运行态/设置界面同步失败 → 回滚并核对每类恢复结果，不完整时不得提示已恢复
+            rb_res, backup_ok = _restore_import_snapshot(prev_data, prev_previews, backup_path)
+            if not rb_res.get("panel"):
+                try:
+                    newp = rebuild_settings_panel(force_rebuild=True)
+                    if newp is not None:
+                        rb_res["panel"] = True
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            msg = _restore_import_message(rb_res, backup_ok)
             ctx.preset_status = (False, msg)
-            try:
-                rebuild_settings_panel()
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
+            if rb_res.get("panel"):
+                try:
+                    rebuild_settings_panel()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
+            else:
+                try:
+                    island.activity({"glyph": G.GEAR, "title": "导入失败",
+                                     "sub": _safe_error_text(msg, 48)}, 4.0)
+                except Exception:  # noqa: BLE001
+                    pass
             return ctx.preset_status
         lines = [f"导入成功：已应用 {report['applied']} 项设置，已忽略 {report.get('ignored', 0)} 项"
                  f"（缺省补齐 {report['defaults_filled']} 项）"]
