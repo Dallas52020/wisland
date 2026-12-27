@@ -14,7 +14,9 @@ from .ui.compact import CLOCK_BALL_IDS, FUNC_NAMES, FUNC_ORDER, WEATHER_DEFAULT_
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .core import bg
-from .core.config import CONFIG_PATH, DATA_DIR, ROOT, cfg, expand
+from .core.config import (CONFIG_PATH, DATA_DIR, ROOT, ball_add_mounted, ball_legacy_available_to_mounted,
+                          ball_mounted_mirror, ball_move_mounted, ball_remove_mounted, ball_reorder_mounted,
+                          cfg, expand, normalize_ball_mounted)
 from .core.version import VERSION
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -295,63 +297,124 @@ def main():
 
     ctx.start_screenshot = start_screenshot
 
+    # ---------------- 灵动球挂载（T05_BALL_SINGLE_SOURCE） ----------------
+    # island.ball_mounted 是唯一已挂载有序列表；island.ball_available 仅作兼容镜像，
+    # 所有添加/移除/排序/总开关/循环/配置同步都经由 _ball_commit/_ball_refresh_runtime。
+    def ball_mounted_now():
+        return normalize_ball_mounted(cfg.get("island.ball_mounted", []))
+
     def ball_available():
-        """BALL_AVAILABLE: 允许挂载为灵动球的功能（设置 → 功能挂载）。"""
-        raw = cfg.get("island.ball_available", None)
-        if not isinstance(raw, list):
-            raw = list(FUNC_ORDER)
-        return [f for f in FUNC_ORDER if f in raw]
+        """T05: 兼容字段读取值 = 已挂载列表的规范镜像，不再作为独立挂载状态。"""
+        return ball_mounted_mirror(ball_mounted_now())
 
-    def set_ball_available(lst):
-        """BALL_AVAILABLE_SYNC: 功能挂载开关与灵动球出现同步——开启即加入挂载列表，关闭即移除。"""
-        allowed = [f for f in FUNC_ORDER if f in (lst or [])]
-        mounted = [f for f in (cfg.get("island.ball_mounted", []) or []) if f in allowed]
-        for f in allowed:
-            if f not in mounted:
-                mounted.append(f)
-        mounted = mounted[:5]
-        cfg.set("island.ball_available", allowed)
-        cfg.set("island.ball_mounted", mounted)
-        apply_ball_cfg()
-        island._kick()
-        island.update()
+    def _ball_sync_panel():
+        try:
+            panel = settings_panel
+        except (NameError, UnboundLocalError):
+            return
+        try:
+            panel.sync_ball_ui()
+        except Exception:  # noqa: BLE001
+            pass
 
-    def set_ball_mounted(lst):
-        """BALL_AVAILABLE_SYNC: 灵动球页添加/移除/排序后，反向同步「功能挂载」开关状态。"""
-        mounted = [f for f in (lst or []) if f in FUNC_NAMES][:5]
-        cfg.set("island.ball_mounted", mounted)
-        cfg.set("island.ball_available", [f for f in FUNC_ORDER if f in mounted])
-        apply_ball_cfg()
-        island._kick()
-        island.update()
-
-    def apply_ball_cfg():
-        """BALL_MOUNT: 把配置中的挂载功能列表/当前功能同步到收起态（BALL_AVAILABLE: 只保留允许挂载的功能）。"""
-        allowed = ball_available()
-        raw = cfg.get("island.ball_mounted", None)
-        if not isinstance(raw, list):
-            raw = list(FUNC_ORDER)
-        mounted, seen = [], set()
-        for f in raw:
-            if f in FUNC_NAMES and f in allowed and f not in seen:
-                mounted.append(f)
-                seen.add(f)
-        # BALL_AVAILABLE_SYNC: 允许挂载但尚未加入列表的功能自动加入，开关与球的出现始终一致
-        for f in allowed:
-            if f not in seen and len(mounted) < 5:
-                mounted.append(f)
-                seen.add(f)
-        mounted = mounted[:5]
-        if isinstance(cfg.get("island.ball_mounted"), list) and cfg.get("island.ball_mounted") != mounted:
-            cfg.set("island.ball_mounted", mounted)
-        if isinstance(cfg.get("island.ball_available"), list) and cfg.get("island.ball_available") != allowed:
-            cfg.set("island.ball_available", allowed)
-        compact.set_mounted(bool(cfg.get("island.ball_enabled", True)), mounted,
+    def _ball_refresh_runtime():
+        """单次运行态刷新：把当前挂载状态/当前功能/循环方式同步到收起态，并同步设置界面。"""
+        compact.set_mounted(bool(cfg.get("island.ball_enabled", True)), ball_mounted_now(),
                             current_key=str(cfg.get("island.ball_current", "") or ""),
                             loop=bool(cfg.get("island.ball_loop", False)))
         cur = compact.current_func_id()
         if cur and cfg.get("island.ball_current") != cur:
             cfg.set("island.ball_current", cur, save=False)
+        island._kick()
+        island.update()
+        _ball_sync_panel()
+
+    def apply_ball_cfg():
+        """从配置同步运行态（启动/重载/预设导入）：规范化 mounted 并单次同步兼容字段；不再由 available 补齐挂载。"""
+        mounted = ball_mounted_now()
+        mirror = ball_mounted_mirror(mounted)
+        cur_m = cfg.get("island.ball_mounted")
+        cur_a = cfg.get("island.ball_available")
+        updates = {}
+        if not isinstance(cur_m, list) or cur_m != mounted:
+            updates["island.ball_mounted"] = mounted
+        if not isinstance(cur_a, list) or cur_a != mirror:
+            updates["island.ball_available"] = mirror
+        if updates:
+            try:
+                cfg.set_many(updates, save=True)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        _ball_refresh_runtime()
+
+    def _ball_commit(target_mounted, extra: dict | None = None) -> bool:
+        """统一挂载写入入口：规范化→比较→单次批量持久化→一次运行态刷新；无变化不写盘。"""
+        target = normalize_ball_mounted(target_mounted)
+        mirror = ball_mounted_mirror(target)
+        updates: dict = {}
+        cur_m = cfg.get("island.ball_mounted")
+        cur_a = cfg.get("island.ball_available")
+        if not isinstance(cur_m, list) or cur_m != target:
+            updates["island.ball_mounted"] = target
+        if not isinstance(cur_a, list) or cur_a != mirror:
+            updates["island.ball_available"] = mirror
+        for key, value in (extra or {}).items():
+            if cfg.get(key) != value:
+                updates[key] = value
+        if not updates:
+            return False
+        try:
+            cfg.set_many(updates, save=True)
+        except Exception:
+            # T05_SAVE_ROLLBACK: 写盘失败时配置已恢复；同步运行态与设置界面回到持久化状态后再抛出
+            _ball_refresh_runtime()
+            raise
+        apply_ball_cfg()
+        return True
+
+    def ball_add(fid):
+        return _ball_commit(ball_add_mounted(ball_mounted_now(), fid))
+
+    def ball_remove(fid):
+        return _ball_commit(ball_remove_mounted(ball_mounted_now(), fid))
+
+    def ball_move(index, delta):
+        return _ball_commit(ball_move_mounted(ball_mounted_now(), index, delta))
+
+    def ball_reorder(keys):
+        return _ball_commit(ball_reorder_mounted(ball_mounted_now(), keys))
+
+    def set_ball_mounted(lst):
+        """兼容旧入口：直接设置已挂载列表（规范化、去重、最多 5 项），走统一写入。"""
+        return _ball_commit(normalize_ball_mounted(lst))
+
+    def set_ball_available(lst):
+        """兼容旧入口：按旧允许集合语义转换为已挂载列表后走统一写入。"""
+        return _ball_commit(ball_legacy_available_to_mounted(ball_mounted_now(), lst))
+
+    def set_ball_enabled(on):
+        on = bool(on)
+        if bool(cfg.get("island.ball_enabled", True)) == on:
+            return False
+        try:
+            cfg.set_many({"island.ball_enabled": on}, save=True)
+        except Exception:
+            _ball_refresh_runtime()
+            raise
+        apply_ball_cfg()
+        return True
+
+    def set_ball_loop(on):
+        on = bool(on)
+        if bool(cfg.get("island.ball_loop", False)) == on:
+            return False
+        try:
+            cfg.set_many({"island.ball_loop": on}, save=True)
+        except Exception:
+            _ball_refresh_runtime()
+            raise
+        apply_ball_cfg()
+        return True
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -436,8 +499,21 @@ def main():
 
     def on_wheel(d):
         if compact.mount_active():
+            old_cur = compact.current_func_id()
             if compact.switch_mount(1 if d < 0 else -1):
-                cfg.set("island.ball_current", compact.current_func_id(), save=True)
+                new_cur = compact.current_func_id()
+                if new_cur and new_cur != old_cur:
+                    try:
+                        cfg.set_many({"island.ball_current": new_cur}, save=True)
+                    except Exception as exc:  # noqa: BLE001
+                        traceback.print_exc()
+                        _ball_refresh_runtime()
+                        try:
+                            island.activity({"glyph": G.GEAR, "title": "设置保存失败",
+                                             "sub": str(exc)[:48]}, 4.0)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return
                 island._kick()
             return
         v = compact.cycle_view(d)
@@ -613,6 +689,7 @@ def main():
         island.register_hotkeys()
         P["home"].build_launcher()
         ctx.weather.refresh()
+        apply_ball_cfg()   # T05: 配置重载后统一同步挂载数据与收起态运行态
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
         return True
 
@@ -864,10 +941,9 @@ def main():
         "get_station_action": lambda: str(cfg.get("station.drag_action", "copy") or "copy"),
         "station_action": lambda a: cfg.set("station.drag_action", "move" if a == "move" else "copy"),
         "get_ball_enabled": lambda: bool(cfg.get("island.ball_enabled", True)),
-        "ball_enabled": lambda on: (cfg.set("island.ball_enabled", bool(on)), apply_ball_cfg()),
+        "ball_enabled": set_ball_enabled,
         "get_ball_loop": lambda: bool(cfg.get("island.ball_loop", False)),
-        "ball_loop": lambda on: (cfg.set("island.ball_loop", bool(on)), apply_ball_cfg(),
-                                 island._kick(), island.update()),
+        "ball_loop": set_ball_loop,
         "get_clock_seconds": lambda: bool(cfg.get("island.clock_seconds", True)),
         "clock_seconds": lambda on: (cfg.set("island.clock_seconds", bool(on)),
                                      island._kick(), island.update()),
@@ -888,9 +964,13 @@ def main():
         "get_weather_ball": lambda: str(cfg.get("island.weather_ball_item", "temp") or "temp"),
         "weather_ball": lambda s: (cfg.set("island.weather_ball_item", "wind" if s == "wind" else "temp"),
                                    island._kick(), island.update()),
-        "get_ball_mounted": lambda: list(cfg.get("island.ball_mounted", []) or []),
+        "get_ball_mounted": ball_mounted_now,
         "ball_mounted": set_ball_mounted,
-        "get_ball_available": lambda: list(ball_available()),
+        "ball_add": ball_add,
+        "ball_remove": ball_remove,
+        "ball_move": ball_move,
+        "ball_reorder": ball_reorder,
+        "get_ball_available": ball_available,
         "ball_available": set_ball_available,
         "get_home_opt": lambda k: bool(cfg.get(f"home.{k}", True)),
         "set_home_opt": lambda k, on: (cfg.set(f"home.{k}", bool(on)), P["home"].apply_home_cfg()),
@@ -974,7 +1054,6 @@ def main():
             island.set_always_on_top(bool(cfg.get("island.always_on_top", True)))
             island.set_expand_width(float(cfg.get("island.expand_width", 660)))
             island.set_corner_radius(float(cfg.get("island.corner_radius", 30)))
-            apply_ball_cfg()
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         try:

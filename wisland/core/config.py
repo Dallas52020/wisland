@@ -358,6 +358,87 @@ def expand(path: str) -> str:
 
 
 # ====================================================================
+# T05 灵动球挂载数据：island.ball_mounted 为唯一已挂载有序列表；
+# island.ball_available 仅作兼容镜像（按 FUNC_ORDER 排列的已挂载集合）。
+# ====================================================================
+BALL_MAX_MOUNTED = 5
+
+
+def normalize_ball_mounted(raw) -> list[str]:
+    """规范化已挂载列表：仅保留已注册功能、重复项保留首次出现位置、最多 5 项。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(raw, (list, tuple)):
+        return out
+    for item in raw:
+        if isinstance(item, str) and item in FUNC_ORDER and item not in seen:
+            out.append(item)
+            seen.add(item)
+            if len(out) >= BALL_MAX_MOUNTED:
+                break
+    return out
+
+
+def ball_mounted_mirror(mounted) -> list[str]:
+    """兼容字段 ball_available 的规范值：按 FUNC_ORDER 排列的已挂载集合。"""
+    m = set(normalize_ball_mounted(mounted))
+    return [f for f in FUNC_ORDER if f in m]
+
+
+def ball_candidate_functions(mounted) -> list[str]:
+    """候选功能集合 = 已注册功能 - 已挂载功能（保持 FUNC_ORDER 顺序）。"""
+    m = set(normalize_ball_mounted(mounted))
+    return [f for f in FUNC_ORDER if f not in m]
+
+
+def ball_add_mounted(mounted, fid) -> list[str]:
+    cur = normalize_ball_mounted(mounted)
+    if isinstance(fid, str) and fid in FUNC_ORDER and fid not in cur and len(cur) < BALL_MAX_MOUNTED:
+        cur = cur + [fid]
+    return cur
+
+
+def ball_remove_mounted(mounted, fid) -> list[str]:
+    return [f for f in normalize_ball_mounted(mounted) if f != fid]
+
+
+def ball_move_mounted(mounted, index, delta) -> list[str]:
+    cur = normalize_ball_mounted(mounted)
+    try:
+        i, d = int(index), int(delta)
+    except (TypeError, ValueError):
+        return cur
+    j = i + d
+    if i < 0 or i >= len(cur) or j < 0 or j >= len(cur):
+        return cur
+    cur[i], cur[j] = cur[j], cur[i]
+    return cur
+
+
+def ball_reorder_mounted(mounted, ordered) -> list[str]:
+    cur = normalize_ball_mounted(mounted)
+    want = normalize_ball_mounted(ordered)
+    out = [f for f in want if f in cur]
+    out += [f for f in cur if f not in out]
+    return out[:BALL_MAX_MOUNTED]
+
+
+def ball_legacy_available_to_mounted(mounted, available) -> list[str]:
+    """兼容旧 ball_available 开关语义：允许集合转换为已挂载列表（现有顺序保留，新增项按 FUNC_ORDER 追加）。"""
+    cur = normalize_ball_mounted(mounted)
+    allowed = []
+    if isinstance(available, (list, tuple)):
+        for f in FUNC_ORDER:
+            if f in available:
+                allowed.append(f)
+    out = [f for f in cur if f in allowed]
+    for f in allowed:
+        if f not in out and len(out) < BALL_MAX_MOUNTED:
+            out.append(f)
+    return out
+
+
+# ====================================================================
 # T01 配置校验与迁移
 # ====================================================================
 
@@ -471,14 +552,15 @@ def _coerce_list(path: str, value, default):
         return copy.deepcopy(default), "应为数组，已回退默认值"
     if len(value) > MAX_LIST:
         return copy.deepcopy(default), "数组元素过多，已回退默认值"
-    if path in ("island.ball_mounted", "island.ball_available"):
+    if path == "island.ball_mounted":
+        out = normalize_ball_mounted(value)
+        return (out, "已过滤重复/未知/超出上限的挂载功能") if out != value else (out, "")
+    if path == "island.ball_available":
         out: list = []
         for x in value:
             if isinstance(x, str) and x in BALL_ALLOWED and x not in out:
                 out.append(x)
-        if path == "island.ball_mounted":
-            out = out[:5]
-        return (out, "已过滤重复/未知/超出上限的挂载功能") if out != value else (out, "")
+        return (out, "已过滤重复/未知的兼容挂载字段") if out != value else (out, "")
     if path == "island.weather_items":
         out = []
         for x in value:
@@ -652,24 +734,37 @@ def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None
 
     merged = _merge(DEFAULTS, user_data)
 
-    # 1.5) 灵动球挂载兼容（T01_BALL_COMPAT）：区分“缺失列表”与“显式空数组”
-    # - 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（保留旧信息）；
-    # - ball_mounted 显式为 []：保持为空（不因 available 有值而自动补齐）；
-    # - 缺失 ball_available 但 ball_mounted 有效：回填允许集合，避免运行态过滤导致原有挂载丢失。
+    # 1.5) 灵动球挂载兼容（T01_BALL_COMPAT + T05_BALL_SINGLE_SOURCE）：区分“缺失列表”与“显式空数组”
+    # - A 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（保留旧信息）；
+    # - B ball_mounted 显式为 []：保持为空（不因 available 有值而自动补齐）；
+    # - C 缺失 ball_available 但 ball_mounted 有效：回填兼容集合，避免运行态丢失原有挂载；
+    # - D 两集合同时存在且冲突：以有效 ball_mounted 为准，并把兼容字段同步为其镜像；
+    # - E 重复项保留首次出现位置；F 未注册功能丢弃且不影响其他配置（_validate_schema 处理）。
     raw_island = user_data.get("island") if isinstance(user_data.get("island"), dict) else None
     if raw_island is not None and isinstance(merged.get("island"), dict):
         has_mounted = ("ball_mounted" in raw_island and raw_island.get("ball_mounted") is not None)
         has_available = ("ball_available" in raw_island and raw_island.get("ball_available") is not None)
+        raw_mounted = raw_island.get("ball_mounted")
+        raw_avail = raw_island.get("ball_available")
         if not has_mounted and has_available:
-            raw_avail = raw_island.get("ball_available")
             avail_valid = [f for f in FUNC_ORDER if f in raw_avail] if isinstance(raw_avail, list) else []
-            merged["island"]["ball_mounted"] = avail_valid[:5]
+            merged["island"]["ball_mounted"] = avail_valid[:BALL_MAX_MOUNTED]
             report["migrations"].append("ball_mounted_recovered_v1")
         elif has_mounted and not has_available:
-            raw_mounted = raw_island.get("ball_mounted")
-            mounted_valid = [f for f in FUNC_ORDER if f in raw_mounted][:5] if isinstance(raw_mounted, list) else []
+            mounted_valid = [f for f in FUNC_ORDER if f in raw_mounted][:BALL_MAX_MOUNTED] if isinstance(raw_mounted, list) else []
             merged["island"]["ball_available"] = mounted_valid
             report["migrations"].append("ball_available_recovered_v1")
+        elif has_mounted and has_available and isinstance(raw_mounted, list) and isinstance(raw_avail, list):
+            m_valid = normalize_ball_mounted(raw_mounted)
+            if m_valid and raw_avail:
+                mirror = ball_mounted_mirror(m_valid)
+                avail_norm = []
+                for f in raw_avail:
+                    if isinstance(f, str) and f in FUNC_ORDER and f not in avail_norm:
+                        avail_norm.append(f)
+                if set(avail_norm) != set(mirror):
+                    merged["island"]["ball_available"] = mirror
+                    report["migrations"].append("ball_available_synced_v1")
 
     if not isinstance(merged.get("apps"), dict):
         merged["apps"] = copy.deepcopy(DEFAULTS["apps"])
@@ -965,6 +1060,27 @@ class Config(QtCore.QObject):
                     if prev_record is not None:
                         self._previews[key] = prev_record
                     raise
+
+    def set_many(self, values: dict, save: bool = True):
+        """T05_BALL_SINGLE_SOURCE: 原子批量写入多个点号配置；写盘失败时恢复内存配置与预览记录。"""
+        if not values:
+            return False
+        with self._lock:
+            old_data = copy.deepcopy(self.data)
+            old_previews = dict(self._previews)
+            if save:
+                for key in values:
+                    self._previews.pop(str(key), None)
+            for key, value in values.items():
+                self._put_into(self.data, str(key).split("."), copy.deepcopy(value))
+            if save:
+                try:
+                    self.save()
+                except Exception:
+                    self.data = old_data
+                    self._previews = old_previews
+                    raise
+            return True
 
     def set_dev_enabled(self, on: bool):
         """T01_DEV_RECORD: 记录用户主动开启/关闭开发者模式，供旧配置迁移与预设导入判断。"""

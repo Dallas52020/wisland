@@ -2250,7 +2250,7 @@ class SettingsPanel(QtWidgets.QWidget):
         """T02_BALL_PAGE: 唯一灵动球页（总开关 / 已挂载 / 添加功能 / 切换方式 / 时钟与天气显示设置）。"""
         self.ball_toggle = self._full_width(
             Toggle("启用挂载功能", bool(self.cb.get("get_ball_enabled", lambda: True)())))
-        self.ball_toggle.changed.connect(lambda on: self.cb.get("ball_enabled", lambda x: None)(on))
+        self.ball_toggle.changed.connect(self._on_ball_toggle)
         self.ball_mounted_box = QtWidgets.QWidget()
         self.ball_mounted_lay = QtWidgets.QVBoxLayout(self.ball_mounted_box)
         self.ball_mounted_lay.setContentsMargins(0, 0, 0, 0)
@@ -2264,7 +2264,7 @@ class SettingsPanel(QtWidgets.QWidget):
         # BALL_LOOP_SETTING: 切换方式（左 到头停住 / 右 环形循环）
         self.mount_loop_seg = Segmented(["到头停住", "环形循环"], height=28)
         self.mount_loop_seg.set_index(1 if self.cb.get("get_ball_loop", lambda: False)() else 0)
-        self.mount_loop_seg.changed.connect(lambda i: self.cb.get("ball_loop", lambda x: None)(i == 1))
+        self.mount_loop_seg.changed.connect(self._on_ball_loop)
         page = self._wrap(
             Label("挂载功能", 12, level=2), self.ball_toggle,
             Label("关闭后收起态仍显示原「时钟 / 小形象」视图，挂载顺序与显示设置保留", 11.5, level=3),
@@ -2286,27 +2286,75 @@ class SettingsPanel(QtWidgets.QWidget):
                 out.append(f)
         return out[:5]
 
-    def _set_ball_mounted(self, lst: list[str]):
-        self.cb.get("ball_mounted", lambda x: None)(list(lst)[:5])
+    def _ball_call(self, name: str, *args):
+        """T05_BALL_SINGLE_SOURCE: 所有挂载操作走后台统一入口；失败时回读持久化状态并刷新界面。"""
+        res = False
+        try:
+            cb = self.cb.get(name)
+            if callable(cb):
+                res = cb(*args)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            res = False
         self._refresh_ball_ui()
+        return res
+
+    def _on_ball_toggle(self, on: bool):
+        try:
+            cb = self.cb.get("ball_enabled")
+            if callable(cb):
+                cb(bool(on))
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            try:
+                self.ball_toggle.set_on(bool(self.cb.get("get_ball_enabled", lambda: True)()), animate=False)
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_ball_ui()
+
+    def _on_ball_loop(self, i: int):
+        on = (int(i) == 1)
+        try:
+            cb = self.cb.get("ball_loop")
+            if callable(cb):
+                cb(on)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._notify_save_failed(exc)
+            try:
+                cur = 1 if self.cb.get("get_ball_loop", lambda: False)() else 0
+                self.mount_loop_seg.set_index(cur, emit=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def sync_ball_ui(self):
+        """T05_BALL_SYNC: 按当前配置同步灵动球页控件与列表（不触发任何回调）。"""
+        try:
+            tg = getattr(self, "ball_toggle", None)
+            if tg is not None:
+                tg.set_on(bool(self.cb.get("get_ball_enabled", lambda: True)()), animate=False)
+            seg = getattr(self, "mount_loop_seg", None)
+            if seg is not None:
+                idx = 1 if self.cb.get("get_ball_loop", lambda: False)() else 0
+                if getattr(seg, "index", None) != idx:
+                    seg.set_index(idx, emit=False)
+            self._refresh_ball_ui()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def _set_ball_mounted(self, lst: list[str]):
+        self._ball_call("ball_mounted", list(lst))
 
     def _add_ball(self, fid: str):
-        cur = self._ball_mounted_now()
-        if len(cur) >= 5 or fid in cur or fid not in FUNC_NAMES:
-            return
-        self._set_ball_mounted(cur + [fid])
+        self._ball_call("ball_add", fid)
 
     def _remove_ball(self, fid: str):
-        self._set_ball_mounted([f for f in self._ball_mounted_now() if f != fid])
+        self._ball_call("ball_remove", fid)
 
     def _move_ball(self, i: int, d: int) -> bool:
-        cur = self._ball_mounted_now()
-        j = i + d
-        if i < 0 or i >= len(cur) or j < 0 or j >= len(cur):
-            return False
-        cur[i], cur[j] = cur[j], cur[i]
-        self._set_ball_mounted(cur)
-        return True
+        return bool(self._ball_call("ball_move", i, d))
 
     def _refresh_ball_ui(self):
         if not hasattr(self, "ball_mounted_lay"):
@@ -2384,8 +2432,7 @@ class SettingsPanel(QtWidgets.QWidget):
             cur.append(fid)
         elif not on:
             cur = [f for f in cur if f != fid]
-        self.cb.get("ball_available", lambda lst: None)(cur)
-        self._refresh_ball_ui()
+        self._ball_call("ball_available", cur)
 
     def _page_system(self):
         """T02_SYSTEM_GROUPS: 系统 → 常用（更新/引导/报告）、设置管理（预设/维护/关于）、高级（位置/开发者/恢复默认）。"""
