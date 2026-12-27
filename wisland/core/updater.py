@@ -132,6 +132,81 @@ def _asset_sha256(asset: dict) -> str:
     return sha if re.fullmatch(r"[0-9a-f]{64}", sha) else ""
 
 
+def _read_install_location() -> str:
+    """读取正式安装目录记录（卸载注册表 InstallLocation）；读取失败/不存在返回空字符串。"""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+        for root, flag in ((winreg.HKEY_CURRENT_USER, 0), (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY)):
+            try:
+                with winreg.OpenKey(root, UNINSTALL_KEY, 0, winreg.KEY_READ | flag) as k:
+                    return str(winreg.QueryValueEx(k, "InstallLocation")[0] or "")
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _norm_path(p) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(str(p)))
+    except Exception:  # noqa: BLE001
+        return os.path.normcase(str(p or ""))
+
+
+def _looks_like_app_root(root: Path) -> bool:
+    return (root / "run.pyw").is_file() and (root / "wisland" / "core" / "updater.py").is_file()
+
+
+def _has_source_markers(root: Path) -> bool:
+    if (root / ".git").exists():
+        return True
+    # 源码/开发目录特征：构建脚本 + 测试套件同时存在（绿色/安装包通常不包含 tests）
+    return ((root / "packaging" / "build_software_installer.py").is_file()
+            and (root / "tests" / "test_settings_t01_config.py").is_file())
+
+
+def _has_install_markers(root: Path) -> bool:
+    return any((root / name).is_file() for name in ("unins000.exe", "unins000.dat", "卸载程序.exe"))
+
+
+def detect_install_environment(app_root=None, install_location=None, local_appdata=None) -> dict:
+    """T11R2: 结合当前实际程序根目录、正式安装目录记录、安装标识与项目结构判定运行环境。
+
+    返回 kind: installed / portable / source / unknown；official 仅在正式安装版为 True。
+    不依赖 Python 解释器存在、单个文件名或简单目录名。
+    """
+    try:
+        root = Path(app_root).resolve() if app_root else Path(APP_ROOT).resolve()
+    except Exception:  # noqa: BLE001
+        root = Path(APP_ROOT)
+    loc = _read_install_location() if install_location is None else str(install_location or "")
+    local = os.environ.get("LOCALAPPDATA", "") if local_appdata is None else str(local_appdata or "")
+    default_dir = Path(local) / "Programs" / "Wisland" if local else None
+    if not _looks_like_app_root(root):
+        return {"kind": "unknown", "official": False, "label": "无法确认运行环境",
+                "reason": "app_structure_missing", "root": str(root)}
+    rn = _norm_path(root)
+    reg_match = bool(loc) and _norm_path(loc) == rn
+    default_match = bool(default_dir is not None and _norm_path(default_dir) == rn)
+    if reg_match:
+        return {"kind": "installed", "official": True, "label": "正式安装版",
+                "reason": "registry_install_location", "root": str(root)}
+    if default_match and _has_install_markers(root) and not _has_source_markers(root):
+        return {"kind": "installed", "official": True, "label": "正式安装版",
+                "reason": "default_install_dir_with_uninstall_marker", "root": str(root)}
+    if _has_source_markers(root):
+        return {"kind": "source", "official": False, "label": "源码开发版",
+                "reason": "source_markers", "root": str(root)}
+    if (root / "runtime").is_dir() or (root / "wisland.vbs").is_file():
+        return {"kind": "portable", "official": False, "label": "绿色便携版",
+                "reason": "portable_layout", "root": str(root)}
+    return {"kind": "unknown", "official": False, "label": "无法确认运行环境",
+            "reason": "no_reliable_markers", "root": str(root)}
+
+
 def fetch_expanded_assets(tag: str, timeout: float = 12.0) -> list[dict]:
     """UPDATE_ATOM_ASSETS: 从 Releases 附件页面片段读取附件列表（不受 API 限流；含 sha256 digest）。"""
     import html as _html
@@ -387,8 +462,17 @@ def validate_downloaded_state(state: dict | None = None, asset: dict | None = No
         if asz > 0 and asz != size:
             return False, "更新包大小已发生变化，请重新下载", st
         asha = str(asset.get("sha256") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", asha):
+            asha = ""
         if asha and asha != sha:
             return False, "更新包摘要发生变化（可信摘要不一致），请重新下载", st
+    confirmed_by_asset = False
+    if asset:
+        asha2 = str(asset.get("sha256") or "").strip().lower()
+        confirmed_by_asset = bool(re.fullmatch(r"[0-9a-f]{64}", asha2)) and asha2 == sha
+    digest_source = str(st.get("digest_source") or "").strip()
+    if not confirmed_by_asset and digest_source not in ("release_asset", "expanded_assets", "asset_digest"):
+        return False, "无法确认安装包可信摘要来源，请重新下载", st
     fp = Path(str(st.get("file_path") or ""))
     try:
         if not fp.is_file():
@@ -588,15 +672,20 @@ def download_installer(asset: dict, tag: str, version_name: str = "", progress=N
         raise UpdateError("安装包下载地址无效")
     expected = int((asset or {}).get("size") or 0)
     sha256 = str((asset or {}).get("sha256") or "").strip().lower()
-    if not sha256:
+    digest_source = "release_asset" if re.fullmatch(r"[0-9a-f]{64}", sha256) else ""
+    if not digest_source:
         # API 限流走 Atom 通道时没有附件摘要：从 Release 附件页面片段补取 SHA-256
+        sha256 = ""
         for extra in fetch_expanded_assets(tag):
             if str(extra.get("name") or "") == name:
-                sha256 = _asset_sha256(extra)
+                found = _asset_sha256(extra)
+                if found:
+                    sha256 = found
+                    digest_source = "expanded_assets"
                 if str(extra.get("browser_download_url") or "").startswith("https://"):
                     url = str(extra["browser_download_url"])
                 break
-    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256) or not digest_source:
         raise UpdateError("无法获取安装包可信摘要（SHA-256），已停止下载；请打开发布页手动下载")
 
     try:
@@ -640,6 +729,7 @@ def download_installer(asset: dict, tag: str, version_name: str = "", progress=N
             state.update({
                 "tag": tag, "name": version_name or tag, "version": str((asset or {}).get("version") or tag.lstrip("vV")),
                 "installer_name": name, "download_url": url, "size": final.stat().st_size, "sha256": sha256,
+                "digest_source": digest_source,
                 "temp_path": str(part), "file_path": str(final), "status": _finish_state("downloaded"),
                 "error": "", "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"), "html_url": release_url,
             })
@@ -657,6 +747,7 @@ def download_installer(asset: dict, tag: str, version_name: str = "", progress=N
     state.update({
         "tag": tag, "name": version_name or tag, "version": str((asset or {}).get("version") or tag.lstrip("vV")),
         "installer_name": name, "download_url": url, "size": expected, "sha256": sha256,
+        "digest_source": digest_source,
         "temp_path": str(part), "file_path": str(final), "status": "downloading", "error": "",
         "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), "downloaded_at": "", "html_url": release_url,
     })
@@ -862,7 +953,15 @@ if __name__ == "__main__":
 
 
 def launch_installer(installer_path: str, tag: str = "") -> tuple[bool, str]:
-    """启动后台安装助手；启动前以实时文件与可信摘要重新确认安装包有效性。调用方随后退出应用。"""
+    """启动后台安装助手；启动前确认运行环境为正式安装版，并以实时文件与可信摘要重新确认安装包有效性。"""
+    env = detect_install_environment()
+    if not env.get("official"):
+        kind = str(env.get("kind") or "unknown")
+        if kind == "portable":
+            return False, "当前为便携运行环境，请前往发布页手动更新。"
+        if kind == "source":
+            return False, "当前为源码开发环境，请前往发布页手动更新。"
+        return False, "当前为非安装版运行环境，请前往发布页手动更新。"
     p = Path(str(installer_path or ""))
     state = load_state() or {}
     tag = str(tag or state.get("tag") or "").strip()

@@ -293,6 +293,14 @@ def main():
 
     theme.set_mode(cfg.get("island.theme", "auto"))
     ctx = SimpleNamespace()
+    # T11R2: 会话级更新弹窗去重记录属于应用进程生命周期，跨设置面板重建/关闭/重开保持
+    ctx.update_session = {"prompted": set(), "deferred": set()}
+    try:
+        from .core import updater as _updater_mod
+        ctx.update_env = _updater_mod.detect_install_environment()
+    except Exception:  # noqa: BLE001
+        ctx.update_env = {"kind": "unknown", "official": False, "label": "无法确认运行环境",
+                          "reason": "detect_failed"}
     ctx.system_media = MediaService()
     ctx.local_player = LocalPlayer()
     ctx.local_player.load_folder()
@@ -1397,6 +1405,8 @@ def main():
         "discard_previews": discard_previews,
         "notify_save_error": notify_save_error,
         "notify_update_error": notify_update_error,
+        "get_update_session": lambda: ctx.update_session,
+        "get_update_env": lambda: ctx.update_env,
     }
     settings_panel = SettingsPanel(settings_cb)
 

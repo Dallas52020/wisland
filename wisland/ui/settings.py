@@ -3547,14 +3547,13 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_downloading = False
         self._update_cancel = None
         self._update_state = {}
-        self._update_prompted_keys = set()
-        self._update_deferred_keys = set()
         self._update_force_next = False
         self._update_dialog = None
         self._update_dialog_key = ""
         self._update_launching = False
         self.update_current_big = Label(f"当前版本：灵动小鲸 v{VERSION}", 17, W.DemiBold)
         self.update_build = Label(f"构建日期 {BUILD_DATE}", 11, level=3)
+        self.update_env_label = Label("", 11, level=3)
         self.update_status = Label("尚未检查更新", 12.5, level=2)
         self.update_progress = _ProgressBar()
         self.update_progress.setVisible(False)
@@ -3590,6 +3589,7 @@ class SettingsPanel(QtWidgets.QWidget):
         page = self._wrap(
             self.update_current_big,
             self.update_build,
+            self.update_env_label,
             self.update_status,
             self.update_progress,
             self.update_progress_text,
@@ -3605,6 +3605,7 @@ class SettingsPanel(QtWidgets.QWidget):
             Label(f"更新源：{REPO_URL.replace('https://', '')} · GitHub Releases", 11, level=3),
             None,
         )
+        self._refresh_update_env_label()
         return self._scroll_wrap(page)
 
     def _set_update_actions(self, now: bool = False, cancel: bool = False, retry: bool = False,
@@ -3617,6 +3618,75 @@ class SettingsPanel(QtWidgets.QWidget):
         self.update_actions.setVisible(any((now, cancel, retry, install, later)))
         if now:
             self.update_now_btn.set_text("立即更新")
+
+    def _get_update_env(self) -> dict:
+        cb = self.cb.get("get_update_env") if hasattr(self, "cb") else None
+        if callable(cb):
+            try:
+                env = cb()
+                if isinstance(env, dict) and env.get("kind"):
+                    return env
+            except Exception:  # noqa: BLE001
+                pass
+        return {"kind": "unknown", "official": False, "label": "无法确认运行环境"}
+
+    def _update_is_official(self) -> bool:
+        return bool(self._get_update_env().get("official"))
+
+    def _update_session(self) -> dict:
+        """T11R2: 会话级去重记录由应用上下文持有，面板销毁/重建/关闭/重开均不清空。"""
+        cb = self.cb.get("get_update_session") if hasattr(self, "cb") else None
+        if callable(cb):
+            try:
+                sess = cb()
+                if isinstance(sess, dict):
+                    sess.setdefault("prompted", set())
+                    sess.setdefault("deferred", set())
+                    return sess
+            except Exception:  # noqa: BLE001
+                pass
+        if not hasattr(self, "_update_session_fallback"):
+            self._update_session_fallback = {"prompted": set(), "deferred": set()}
+        return self._update_session_fallback
+
+    def _refresh_update_env_label(self):
+        lbl = getattr(self, "update_env_label", None)
+        if lbl is None:
+            return
+        env = self._get_update_env()
+        kind = str(env.get("kind") or "unknown")
+        if kind == "installed":
+            text = "运行环境：正式安装版"
+        elif kind == "portable":
+            text = "运行环境：绿色便携版（非安装版，请手动更新）"
+        elif kind == "source":
+            text = "运行环境：源码开发版（非安装版，请手动更新）"
+        else:
+            text = "运行环境：无法确认（非安装版，请手动更新）"
+        try:
+            lbl.setText(text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _show_manual_env_state(self, tag: str = "", env: dict | None = None):
+        """T11R2: 非正式安装环境（便携/源码/无法确认）只提供发布页手动更新入口。"""
+        env = env or self._get_update_env()
+        kind = str(env.get("kind") or "unknown")
+        self._update_state = {}
+        self._update_force_next = False
+        self._set_update_progress(False)
+        self._set_update_actions()
+        self._refresh_update_env_label()
+        tag = str(tag or self._update_tag or "")
+        if kind == "portable":
+            self._set_update_status_color(f"发现更新：{tag} 已可用 · 当前为便携运行环境", "#ff9f0a")
+            self._set_update_hint("当前为非安装版运行环境，请前往发布页手动更新。当前为便携运行环境，不会调用正式安装版覆盖安装流程。")
+        elif kind == "source":
+            self._set_update_status_color(f"发现更新：{tag} 已可用 · 当前为源码开发环境", "#ff9f0a")
+            self._set_update_hint("当前为非安装版运行环境，请前往发布页手动更新。当前为源码开发环境，不会调用正式安装器覆盖其他安装目录。")
+        else:
+            self._set_update_status_color("当前为非安装版运行环境，请前往发布页手动更新。", "#ff9f0a")
+            self._set_update_hint("当前为非安装版运行环境，请前往发布页手动更新。无法确认当前运行环境，已提供发布页手动下载入口，不会自动覆盖其他安装版本。")
 
     def _set_update_progress(self, visible: bool, value: float | None = None, text: str = ""):
         self.update_progress.setVisible(bool(visible))
@@ -3682,8 +3752,14 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_newer = newer
         self._update_asset = updater.pick_installer_asset(data) if newer else None
         if newer:
-            self._set_update_status_color(f"发现更新：{tag} 已可用", "#ff9f0a")
-            self.update_now_btn.set_text("立即更新")
+            self._refresh_update_env_label()
+            if not self._update_is_official():
+                self._update_asset = None
+                self._update_state = {}
+                self._show_manual_env_state(tag, self._get_update_env())
+            else:
+                self._set_update_status_color(f"发现更新：{tag} 已可用", "#ff9f0a")
+                self.update_now_btn.set_text("立即更新")
         else:
             updater.cleanup_non_newer_state()
             self._set_update_status_color("已是最新版本", "#30d158")
@@ -3708,11 +3784,12 @@ class SettingsPanel(QtWidgets.QWidget):
             self.update_notes.setText(body)
         else:
             self.update_notes.setText("该版本没有提供更新说明，可打开发布页查看详情。")
-        if newer:
+        if newer and self._update_is_official():
             self._apply_update_state_after_check()
 
     def _refresh_update_page_state(self):
         """T11: 重新进入更新页/重建设置面板后只同步状态，不因界面刷新自动弹出安装确认。"""
+        self._refresh_update_env_label()
         if self._update_busy or self._update_downloading:
             return
         if getattr(self, "_update_release", None) is not None:
@@ -3722,6 +3799,10 @@ class SettingsPanel(QtWidgets.QWidget):
         """检查完成后按已保存状态同步页面（不自动弹窗；自动询问只发生在新下载完成时）。"""
         from ..core import updater
         tag = self._update_tag
+        self._refresh_update_env_label()
+        if not self._update_is_official():
+            self._show_manual_env_state(tag, self._get_update_env())
+            return
         if not self._update_asset:
             self._update_state = {}
             self._set_update_actions()
@@ -3822,12 +3903,17 @@ class SettingsPanel(QtWidgets.QWidget):
     def _maybe_auto_prompt(self, state: dict):
         """T11: 新安装包首次下载成功且校验通过后最多自动询问一次；已询问/已延后不再弹。"""
         from ..core import updater
+        if not self._update_is_official():
+            self._show_manual_env_state(str((state or {}).get("tag") or self._update_tag or ""),
+                                        self._get_update_env())
+            return
         if not state or str(state.get("status") or "") != "downloaded":
             return
         if self._update_is_deferred(state):
             return
         key = updater.prompt_key(state)
-        if state.get("auto_prompted") or key in self._update_prompted_keys:
+        sess = self._update_session()
+        if state.get("auto_prompted") or key in sess["prompted"] or key in sess["deferred"]:
             return
         if self._update_dialog_alive():
             return  # 单实例：已有安装确认弹窗等待用户处理
@@ -3838,7 +3924,7 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_state = st
         okp, perr, stp = updater.mark_auto_prompted(st)
         self._update_state = stp
-        self._update_prompted_keys.add(key)
+        sess["prompted"].add(key)
         if not okp:
             cause = perr or updater.LAST_STATE_ERROR or "未知原因"
             self._notify_update_state_error(cause)
@@ -3883,6 +3969,9 @@ class SettingsPanel(QtWidgets.QWidget):
     def _start_update_download(self, force: bool | None = None):
         from ..core.version import is_newer_release
         from ..core import updater
+        if not self._update_is_official():
+            self._show_manual_env_state(self._update_tag, self._get_update_env())
+            return
         if self._update_downloading:
             return
         data = self._update_release
@@ -3959,6 +4048,9 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _on_download_done(self, state: dict):
         state = state or {}
+        if not self._update_is_official():
+            self._show_manual_env_state(str(state.get("tag") or self._update_tag or ""), self._get_update_env())
+            return
         self._update_state = state
         self._update_force_next = False
         if str(state.get("status") or "") == "invalid_package":
@@ -3993,6 +4085,10 @@ class SettingsPanel(QtWidgets.QWidget):
     def _show_install_dialog(self, state: dict):
         from ..core import updater
         from .confirm import ConfirmDialog
+        if not self._update_is_official():
+            self._show_manual_env_state(str((state or {}).get("tag") or self._update_tag or ""),
+                                        self._get_update_env())
+            return None
         key = updater.prompt_key(state)
         prev = self._update_dialog
         if prev is not None:
@@ -4039,6 +4135,9 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _install_clicked(self):
         from ..core import updater
+        if not self._update_is_official():
+            self._show_manual_env_state(self._update_tag, self._get_update_env())
+            return
         if self._update_launching:
             return
         state = self._update_state or {}
@@ -4055,14 +4154,17 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _on_install_later(self):
         from ..core import updater
+        if not self._update_is_official():
+            return
         state = self._update_state or {}
         if not state or str(state.get("status") or "") not in ("downloaded", "deferred", "install_failed"):
             return
         ok, perr, st = updater.mark_deferred(state)
         self._update_state = st
         key = updater.prompt_key(st)
-        self._update_prompted_keys.add(key)
-        self._update_deferred_keys.add(key)
+        sess = self._update_session()
+        sess["prompted"].add(key)
+        sess["deferred"].add(key)
         self._show_downloaded_state(st, prompt=False)
         if not ok:
             cause = perr or updater.LAST_STATE_ERROR or "未知原因"
@@ -4072,6 +4174,9 @@ class SettingsPanel(QtWidgets.QWidget):
 
     def _install_update(self, state: dict):
         from ..core import updater
+        if not self._update_is_official():
+            self._show_manual_env_state(self._update_tag, self._get_update_env())
+            return
         if self._update_launching:
             return
         state = dict(state or self._update_state or {})
@@ -4486,6 +4591,10 @@ class SettingsPanel(QtWidgets.QWidget):
         QtCore.QTimer.singleShot(0, lambda t=target, a=anchor: self._restore_scroll_or_anchor(t, a))
         if target == "system:update":
             # T11: 每次进入更新页只同步状态；不因界面进入/刷新自动重复弹出安装确认
+            try:
+                self._refresh_update_env_label()
+            except Exception:  # noqa: BLE001
+                pass
             if not getattr(self, "_update_checked", False):
                 QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
             elif getattr(self, "_update_release", None) is not None and not self._update_downloading:
