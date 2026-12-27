@@ -65,7 +65,7 @@ try:
               and c.get("config_meta") == {"schema_version": 2, "dev_enabled_by_user": False})
         check("preset_count_109", len(presetmod.export_preset(c)["items"]) == 109)
         leaves = [p for p, _ in cfgmod.iter_leaf_settings()]
-        check("no_duplicate_leaves", len(leaves) == len(set(leaves)) == 159)
+        check("no_duplicate_leaves", len(leaves) == len(set(leaves)) == 160)  # T08: 新增内部字段 onboarding.legacy_record
 
     # 2) 旧配置迁移：保留有效 move/非默认主题/挂载顺序、dev 关闭、home 移除、幂等
     with Isolated("q01") as iso:

@@ -253,12 +253,14 @@ DEFAULTS: dict = {
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
-    # ONBOARDING: 首次启动引导状态（系统内部配置，由引导界面写入；重置设置 / 清除配置 / 升级版本后会重新触发）
+    # ONBOARDING: 首次启动引导状态（系统内部配置，由引导界面写入；重置设置 / 清除配置 / 主动重跑后重新触发）
+    # T08_ONBOARDING_STATE: legacy_record=旧版本已有使用记录但缺少 onboarding 字段（迁移标记，不导出预设）
     "onboarding": {
         "completed": False,
         "skipped": False,
         "version": "",
         "completed_at": "",
+        "legacy_record": False,
     },
     # PRESET_IMPORT: 最近一次 JSON 预设导入的记录（系统内部配置；未知字段仅保留记录，不参与运行）
     "preset_import": {
@@ -714,10 +716,24 @@ def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None
     """
     report = {"source": source, "old_schema": 0, "new_schema": CONFIG_SCHEMA_VERSION,
               "migrations": [], "repairs": [], "warnings": [], "need_persist": False,
-              "hotkeys_changed": False, "error": "", "backup": ""}
+              "hotkeys_changed": False, "error": "", "backup": "", "onboarding_origin": "state"}
     if not isinstance(user_data, dict):
         report["warnings"].append("配置根节点不是 JSON 对象，已使用默认配置")
         user_data = {}
+    # T08_ONBOARDING_STATE: 在补默认值之前区分原始字段缺失 / 真正全新配置 / 已有使用记录
+    raw_ob = user_data.get("onboarding") if isinstance(user_data.get("onboarding"), dict) else None
+    ob_keys = ("completed", "skipped", "version", "completed_at", "legacy_record")
+    if source == "fresh":
+        ob_origin = "fresh"
+    elif source == "preset":
+        ob_origin = "state"
+    elif not user_data:
+        ob_origin = "fresh"
+    elif raw_ob is not None and any(k in raw_ob for k in ob_keys):
+        ob_origin = "state"
+    else:
+        ob_origin = "legacy"
+    report["onboarding_origin"] = ob_origin
     raw_meta = user_data.get("config_meta") if isinstance(user_data.get("config_meta"), dict) else {}
     try:
         old_schema = int(raw_meta.get("schema_version", 0) or 0)
@@ -738,6 +754,17 @@ def validate_and_migrate(user_data, source: str = "load", prev_meta: dict | None
         report["migrations"].append("hotkeys_flat_v1")
 
     merged = _merge(DEFAULTS, user_data)
+
+    # 1.2) T08_ONBOARDING_STATE: 旧版已有使用记录但缺少 onboarding 字段 → 标记 legacy_record（不伪造完成版本/时间）
+    # 该标记仅在内存生效，不单独触发升级写盘；用户之后任意保存设置时随配置一起写入（再次加载仍判定为 legacy）。
+    merged_ob = merged.get("onboarding")
+    if isinstance(merged_ob, dict):
+        if ob_origin == "legacy":
+            merged_ob["legacy_record"] = True
+        elif ob_origin == "fresh":
+            merged_ob["legacy_record"] = False
+        else:
+            merged_ob["legacy_record"] = bool(merged_ob.get("legacy_record", False))
 
     # 1.5) 灵动球挂载兼容（T01_BALL_COMPAT + T05_BALL_SINGLE_SOURCE）：区分“缺失列表”与“显式空数组”
     # - A 缺失 ball_mounted 但 ball_available 有效：按 FUNC_ORDER 从 ball_available 恢复挂载（不得把缺失当显式空）；
@@ -1276,34 +1303,53 @@ class Config(QtCore.QObject):
                 self.data = old
                 raise
 
-    def needs_onboarding(self) -> bool:
-        """ONBOARDING: 未完成首次引导、配置被清除、重置设置或升级到新版本时需要（重新）进入引导。
-        T07R2_CORRUPT_GUARD: 配置读取/迁移异常时暂缓自动引导，不因失败/保护状态误触发引导。"""
+    def onboarding_state(self) -> str:
+        """T08_ONBOARDING_STATE: error / skipped / completed / legacy / pending。"""
+        # 仅真正的配置读取/迁移异常算 error；运行态应用失败等普通重载失败不锁定引导判断
         if self.corrupt_protected or self.load_error_kind in ("corrupt", "read_error", "migrate_write", "create_default"):
-            return False
+            return "error"
         ob = self.get("onboarding")
-        if not isinstance(ob, dict) or not ob.get("completed", False):
-            return True
-        return str(ob.get("version") or "") != VERSION
+        ob = ob if isinstance(ob, dict) else {}
+        if ob.get("skipped") is True:
+            return "skipped"
+        if ob.get("completed") is True:
+            return "completed"
+        if ob.get("legacy_record") is True:
+            return "legacy"
+        return "pending"
+
+    def needs_onboarding(self) -> bool:
+        """T08_ONBOARDING_RULES: 仅“首次使用引导确实未完成”的配置自动引导。
+
+        不再因版本号变化强制重跑；已跳过/已完成/旧版已有使用记录/配置读取异常/迁移异常均不自动触发。
+        """
+        return self.onboarding_state() == "pending"
 
     def finish_onboarding(self, values: dict | None = None, skipped: bool = False):
-        """ONBOARDING: 写入引导选择与「已完成首次引导」状态；保护状态下仅暂存内存并请求确认。"""
+        """ONBOARDING: 写入引导选择与完成/跳过状态；写盘失败回滚内存并抛出，避免误报成功。"""
         with self._lock:
             protected = self.is_write_protected() and self._auto_depth <= 0
             if protected and self._protected_snapshot is None:
                 self._capture_protected_snapshot()
-            if values:
-                for key, value in values.items():
-                    self.set(key, value, save=False)
-            ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            self.set("onboarding.completed", True, save=False)
-            self.set("onboarding.skipped", bool(skipped), save=False)
-            self.set("onboarding.version", VERSION, save=False)
-            self.set("onboarding.completed_at", ts, save=False)
-            if protected:
-                self._notify_write_blocked({"op": "finish_onboarding", "skipped": bool(skipped)})
-                return
-            self.save()
+            old_data = copy.deepcopy(self.data)
+            old_previews = dict(self._previews)
+            try:
+                if values:
+                    for key, value in values.items():
+                        self.set(key, value, save=False)
+                ts = time.strftime("%Y-%m-%d %H:%M:%S")
+                self.set("onboarding.completed", True, save=False)
+                self.set("onboarding.skipped", bool(skipped), save=False)
+                self.set("onboarding.version", VERSION, save=False)
+                self.set("onboarding.completed_at", ts, save=False)
+                if protected:
+                    self._notify_write_blocked({"op": "finish_onboarding", "skipped": bool(skipped)})
+                    return
+                self.save()
+            except Exception:
+                self.data = old_data
+                self._previews = old_previews
+                raise
 
     def reset_defaults(self):
         """SETTING_RESET: 写前备份 → 恢复全部默认设置 → 失败恢复原配置；不删除 data/ 与用户数据目录。"""

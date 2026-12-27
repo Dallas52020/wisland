@@ -87,12 +87,15 @@ class OnboardingWizard(QtWidgets.QWidget):
     """首次启动引导窗口：上一步 / 下一步 / 跳过 / 完成 始终可用；完成或跳过后写入配置状态。"""
     closed = QtCore.Signal()
 
-    def __init__(self, cfg_obj, apply_cb, get_autostart, parent=None):
+    def __init__(self, cfg_obj, apply_cb, get_autostart, parent=None, manual: bool = False, cancel_cb=None):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
         self.cfg = cfg_obj
         self.apply_cb = apply_cb
         self.get_autostart = get_autostart
+        # T08_MANUAL_VIEW: manual=True 为手动查看：跳过/关闭只恢复预览状态，不写入引导状态
+        self.manual = bool(manual)
+        self.cancel_cb = cancel_cb
         self._step = 0
         self._orig_theme = str(cfg_obj.get("island.theme", "auto") or "auto")
         self._closing_done = False
@@ -215,6 +218,11 @@ class OnboardingWizard(QtWidgets.QWidget):
         self.api_edit.setFixedHeight(40)
         self.api_edit.set_radius(12)
         self.api_edit.setText(str(self.cfg.get("translate.api_key", "") or ""))
+        if self.manual:
+            tip = "点击「完成」应用以上选择；点击「跳过」或关闭窗口不会修改当前设置与引导状态。"
+        else:
+            tip = ("点击「完成」保存以上选择并进入主界面。之后可在 设置 → 系统 →「使用引导」重新查看本引导，"
+                   "或用「恢复默认设置」重置配置并重新进入引导。")
         w = QtWidgets.QWidget()
         w.setLayout(vbox(
             Label("DeepSeek API Key（可选）", 12, level=2),
@@ -225,8 +233,7 @@ class OnboardingWizard(QtWidgets.QWidget):
             _Para("· 单词本 / Anki 同步：需要时安装 AnkiConnect 并在 config.json 设置 learn.ankiconnect_url，默认关闭。", 12, 2),
             _Para("· 天气与股票默认使用免费公开接口即可查看；DeepSeek / 邮件 / 中转站等可选功能以后都可以在设置里补充。", 12, 2),
             8,
-            _Para("点击「完成」保存以上选择并进入主界面。之后可在 设置 → 系统 →「使用引导」重新查看本引导，"
-                  "或用「恢复默认设置」重置配置并重新进入引导。", 12, 2),
+            _Para(tip, 12, 2),
             None, spacing=8, margins=(0, 0, 0, 0)))
         return w
 
@@ -274,9 +281,14 @@ class OnboardingWizard(QtWidgets.QWidget):
         self._closing_done = True
         values = self._collect()
         try:
-            self.apply_cb(values, False)
-        finally:
-            self._close_after()
+            ok = self.apply_cb(values, False)
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok is False:
+            # T08_SAVE_FAIL: 保存失败保持引导窗口，不误报成功
+            self._closing_done = False
+            return
+        self._close_after()
 
     def _skip(self):
         if self._closing_done:
@@ -286,10 +298,23 @@ class OnboardingWizard(QtWidgets.QWidget):
             theme.set_mode(self._orig_theme)
         except Exception:  # noqa: BLE001
             pass
-        try:
-            self.apply_cb({}, True)
-        finally:
+        if self.manual:
+            # 手动查看：跳过/取消不写引导状态，也不改动已有完成记录
+            if callable(self.cancel_cb):
+                try:
+                    self.cancel_cb()
+                except Exception:  # noqa: BLE001
+                    pass
             self._close_after()
+            return
+        try:
+            ok = self.apply_cb({}, True)
+        except Exception:  # noqa: BLE001
+            ok = False
+        if ok is False:
+            self._closing_done = False
+            return
+        self._close_after()
 
     def _close_after(self):
         self.hide()
@@ -309,10 +334,17 @@ class OnboardingWizard(QtWidgets.QWidget):
                 theme.set_mode(self._orig_theme)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                self.apply_cb({}, True)
-            except Exception:  # noqa: BLE001
-                pass
+            if self.manual:
+                if callable(self.cancel_cb):
+                    try:
+                        self.cancel_cb()
+                    except Exception:  # noqa: BLE001
+                        pass
+            else:
+                try:
+                    self.apply_cb({}, True)
+                except Exception:  # noqa: BLE001
+                    pass
         self.closed.emit()
         super().closeEvent(e)
 

@@ -1010,17 +1010,27 @@ def main():
         dlg.show_centered()
 
     def get_onboarding_status() -> str:
-        """DEV_RERUN_ONBOARDING: 开发者入口显示的当前首次引导状态。"""
-        if cfg.corrupt_protected or cfg.load_error_kind in ("corrupt", "read_error", "migrate_write", "create_default"):
-            return "配置读取异常，暂缓自动引导"
+        """T08_DEV_STATUS: 开发者入口显示的当前首次引导状态（不再用版本号变化判定需要重新引导）。"""
+        st = cfg.onboarding_state()
         ob = cfg.get("onboarding")
         ob = ob if isinstance(ob, dict) else {}
-        if cfg.needs_onboarding():
-            if ob.get("completed") and str(ob.get("version") or "") != VERSION:
-                return f"需要重新引导（上次完成于 v{ob.get('version')}，当前 v{VERSION}）"
-            return "未完成（首次启动、配置已重置或清除）"
-        extra = " · 曾跳过" if ob.get("skipped") else ""
-        return f"已完成（v{ob.get('version')} · {ob.get('completed_at')}{extra}）"
+        ver = str(ob.get("version") or "").strip()
+        at = str(ob.get("completed_at") or "").strip()
+        aux = []
+        if ver:
+            aux.append(f"v{ver}")
+        if at:
+            aux.append(at)
+        suffix = ("（上次完成：" + " · ".join(aux) + "）") if aux else ""
+        if st == "error":
+            return "配置读取异常，暂缓自动引导"
+        if st == "skipped":
+            return "已跳过首次使用引导" + suffix
+        if st == "completed":
+            return "已完成首次使用引导" + suffix
+        if st == "legacy":
+            return "已有使用记录"
+        return "尚未完成首次使用引导"
 
     from .ui.settings import SettingsPanel
     ctx.preset_status = None
@@ -1190,7 +1200,7 @@ def main():
         "get_always_on_top": lambda: bool(island.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint),
         "always_on_top": lambda on: (cfg.set("island.always_on_top", on), island.set_always_on_top(on)),
         "autostart": set_autostart,
-        "show_onboarding": lambda: show_onboarding(True),
+        "show_onboarding": lambda: show_onboarding(True, manual=True),
         "rerun_onboarding": lambda: rerun_onboarding(),
         "get_onboarding_status": lambda: get_onboarding_status(),
         "reset_config": reset_config,
@@ -1420,54 +1430,95 @@ def main():
     # ---------------- 首次启动引导（ONBOARDING） ----------------
     onboarding_wizard = None
 
-    def apply_onboarding(values: dict, skipped: bool):
-        """保存引导选择 / 跳过状态并即时应用到运行中的界面。"""
-        from .ui.onboarding import STYLE_ORDER as _SO, EXPAND_ORDER as _EO
+    def _manual_onboarding_cancel():
+        """T08_MANUAL_VIEW: 手动查看取消/跳过时恢复进入前的运行态（不写配置，不改完成记录）。"""
         try:
+            theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            settings_panel.sync_from_config()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+
+    def apply_onboarding(values: dict, skipped: bool):
+        """保存引导选择 / 跳过状态并即时应用到运行中的界面；返回 False 表示保存失败（不误报成功）。"""
+        from .ui.onboarding import STYLE_ORDER as _SO, EXPAND_ORDER as _EO
+        old_data = copy.deepcopy(cfg.data)
+        old_previews = copy.deepcopy(cfg._previews)
+        try:
+            if cfg.corrupt_protected:
+                # T07R2_CORRUPT_GUARD: 保护状态下先记录回滚快照；保存只暂存内存，等待“创建新配置”确认
+                cfg._capture_protected_snapshot()
+            cfg.clear_preview()   # 临时预览值不写入引导完成后的持久化配置
             if skipped:
                 cfg.finish_onboarding(None, skipped=True)
-                return
-            for key, value in (values or {}).items():
-                if key == "autostart":
-                    continue
-                cfg.set(key, value, save=False)
-            cfg.finish_onboarding(None, skipped=False)
+            else:
+                for key, value in (values or {}).items():
+                    if key == "autostart":
+                        continue
+                    cfg.set(key, value, save=False)
+                cfg.finish_onboarding(None, skipped=False)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            if not cfg.corrupt_protected:
+                cfg.data = old_data
+                cfg._previews = old_previews
             try:
                 theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
             except Exception:  # noqa: BLE001
                 pass
             try:
-                island.set_island_style(str(cfg.get("island.style", "snap") or "snap"))
+                island.activity({"glyph": G.GEAR, "title": "引导状态保存失败",
+                                 "sub": _safe_error_text(str(exc), 48)}, 4.0)
             except Exception:  # noqa: BLE001
                 pass
+            return False
+        if skipped:
+            # 跳过：不应用尚未确认的预览设置，恢复进入前的主题
             try:
-                island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"))
+                theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
             except Exception:  # noqa: BLE001
                 pass
-            if "autostart" in (values or {}):
-                try:
-                    set_autostart(bool(values["autostart"]))
-                except OSError:
-                    pass
-            try:
-                sp = settings_panel
-                cur = str(cfg.get("island.theme", "auto") or "auto")
-                from .ui.onboarding import THEME_ORDER as _TO
-                sp.theme_picker.current = cur if cur in _TO else "auto"
-                sp.theme_picker.update()
-                cur_style = str(cfg.get("island.style", "snap") or "snap")
-                sp.style_seg.set_index(_SO.index(cur_style) if cur_style in _SO else 0, emit=False)
-                cur_exp = str(cfg.get("island.expand_mode", "hover") or "hover")
-                sp.expand_seg.set_index(_EO.index(cur_exp) if cur_exp in _EO else 0, emit=False)
-            except Exception:  # noqa: BLE001
-                pass
-            island._kick()
-            island.update()
+            return True
+        try:
+            theme.set_mode(str(cfg.get("island.theme", "auto") or "auto"))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            island.set_island_style(str(cfg.get("island.style", "snap") or "snap"), save=False)
         except Exception:  # noqa: BLE001
             traceback.print_exc()
+        try:
+            island.set_expand_mode(str(cfg.get("island.expand_mode", "hover") or "hover"), save=False)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        if "autostart" in (values or {}):
+            try:
+                set_autostart(bool(values["autostart"]))
+            except OSError:
+                pass
+        try:
+            sp = settings_panel
+            cur = str(cfg.get("island.theme", "auto") or "auto")
+            from .ui.onboarding import THEME_ORDER as _TO
+            sp.theme_picker.current = cur if cur in _TO else "auto"
+            sp.theme_picker.update()
+            cur_style = str(cfg.get("island.style", "snap") or "snap")
+            sp.style_seg.set_index(_SO.index(cur_style) if cur_style in _SO else 0, emit=False)
+            cur_exp = str(cfg.get("island.expand_mode", "hover") or "hover")
+            sp.expand_seg.set_index(_EO.index(cur_exp) if cur_exp in _EO else 0, emit=False)
+        except Exception:  # noqa: BLE001
+            pass
+        island._kick()
+        island.update()
+        return True
 
-    def show_onboarding(force: bool = False):
+    def show_onboarding(force: bool = False, manual: bool = False):
+        """T08: force=False 自动首次引导；manual=True 手动查看（不重置状态，取消/跳过后恢复原状）。"""
         nonlocal onboarding_wizard
+        if manual:
+            force = True
         if not force and not cfg.needs_onboarding():
             return
         if onboarding_wizard is not None:
@@ -1475,7 +1526,7 @@ def main():
                 if onboarding_wizard.isVisible():
                     onboarding_wizard.raise_()
                     onboarding_wizard.activateWindow()
-                    return
+                return   # T08: 已有引导窗口（含正在关闭）时不重复创建
             except RuntimeError:
                 onboarding_wizard = None
         if force:
@@ -1493,7 +1544,11 @@ def main():
                 pass
         from .ui.onboarding import OnboardingWizard
         try:
-            w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled)
+            if manual:
+                w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled,
+                                     manual=True, cancel_cb=_manual_onboarding_cancel)
+            else:
+                w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled)
         except Exception as exc:  # noqa: BLE001
             # ONBOARDING_ERROR_GUARD: 初始化失败时记录日志并保持主界面可用，不阻塞事件循环
             traceback.print_exc()
@@ -1522,15 +1577,15 @@ def main():
     ctx.show_onboarding = show_onboarding
 
     def rerun_onboarding():
-        """DEV_RERUN_ONBOARDING: 仅重置引导完成状态并立即重开引导，保留其他已保存设置。"""
+        """DEV_RERUN_ONBOARDING: 仅重置引导状态（不清空其他配置）并重开引导；与“恢复全部默认设置”区分。"""
         if cfg.corrupt_protected:
-            # T07R2_CORRUPT_GUARD: 保护状态下先确认创建新配置，避免覆盖损坏原文件
             _request_corrupt_confirm(pending=rerun_onboarding)
             return
         old_data = copy.deepcopy(cfg.data)
         try:
             for key, val in (("onboarding.completed", False), ("onboarding.skipped", False),
-                             ("onboarding.version", ""), ("onboarding.completed_at", "")):
+                             ("onboarding.version", ""), ("onboarding.completed_at", ""),
+                             ("onboarding.legacy_record", False)):
                 cfg.set(key, val, save=False)
             cfg.save()
         except Exception as exc:  # noqa: BLE001
