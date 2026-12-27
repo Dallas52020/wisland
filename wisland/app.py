@@ -1161,6 +1161,14 @@ def main():
         except Exception:  # noqa: BLE001
             pass
 
+    def notify_update_error(msg):
+        """T11: 更新状态写入失败等更新异常明确提示（不静默）。"""
+        try:
+            island.activity({"glyph": G.GEAR, "title": "更新状态保存失败",
+                             "sub": str(msg)[:48]}, 4.2)
+        except Exception:  # noqa: BLE001
+            pass
+
     # ---------------- T07R2_CORRUPT_GUARD: 损坏配置保护与“创建新配置”确认 ----------------
     corrupt_guard = {"dialog": None, "scheduled": False, "pending": None}
 
@@ -1388,6 +1396,7 @@ def main():
         "set_preset_status": lambda ok, msg: setattr(ctx, "preset_status", (bool(ok), str(msg))),
         "discard_previews": discard_previews,
         "notify_save_error": notify_save_error,
+        "notify_update_error": notify_update_error,
     }
     settings_panel = SettingsPanel(settings_cb)
 

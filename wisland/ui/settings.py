@@ -3534,7 +3534,7 @@ class SettingsPanel(QtWidgets.QWidget):
         return self._scroll_wrap(self._wrap(*blocks))
 
     def _page_update(self):
-        """UPDATE_PAGE: 软件更新——检查 GitHub Releases、后台下载安装包、校验并启动覆盖安装。"""
+        """UPDATE_PAGE: 软件更新——检查 GitHub Releases、后台下载安装包、完整性校验并启动覆盖安装。"""
         from ..core.version import VERSION, BUILD_DATE, REPO_URL
         self._update_url = None
         self._update_busy = False
@@ -3547,10 +3547,14 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_downloading = False
         self._update_cancel = None
         self._update_state = {}
-        self._update_prompt_shown = False
+        self._update_prompted_keys = set()
+        self._update_deferred_keys = set()
         self._update_force_next = False
         self._update_dialog = None
-        self.update_current_big = Label(f"v{VERSION} · {BUILD_DATE}", 17, W.DemiBold)
+        self._update_dialog_key = ""
+        self._update_launching = False
+        self.update_current_big = Label(f"当前版本：灵动小鲸 v{VERSION}", 17, W.DemiBold)
+        self.update_build = Label(f"构建日期 {BUILD_DATE}", 11, level=3)
         self.update_status = Label("尚未检查更新", 12.5, level=2)
         self.update_progress = _ProgressBar()
         self.update_progress.setVisible(False)
@@ -3584,8 +3588,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self.update_meta = Label("", 11, level=3)
         self.update_notes = _Para("点击「检查更新」获取最新版本信息", 11.5, 2)
         page = self._wrap(
-            Label("当前版本", 12, level=2),
             self.update_current_big,
+            self.update_build,
             self.update_status,
             self.update_progress,
             self.update_progress_text,
@@ -3626,6 +3630,31 @@ class SettingsPanel(QtWidgets.QWidget):
         self.update_hint.setText(text or "")
         self.update_hint.setVisible(bool(text))
 
+    def _update_is_deferred(self, state: dict) -> bool:
+        return bool(state) and (bool(state.get("deferred")) or str(state.get("status") or "") == "deferred")
+
+    def _notify_update_state_error(self, msg: str) -> str:
+        """T11: 更新状态写入失败等异常明确提示（灵动岛活动提示 + 页面提示文本由调用方补充）。"""
+        text = str(msg or "更新状态保存失败")
+        cb = self.cb.get("notify_update_error")
+        if callable(cb):
+            try:
+                cb(text)
+            except Exception:  # noqa: BLE001
+                pass
+        return text
+
+    def _update_dialog_alive(self) -> bool:
+        d = self._update_dialog
+        if d is None:
+            return False
+        try:
+            if d.isVisible():
+                return True
+        except RuntimeError:
+            pass
+        return False
+
     def _check_update(self, auto: bool = False):
         if self._update_busy or self._update_downloading:
             return
@@ -3653,11 +3682,11 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_newer = newer
         self._update_asset = updater.pick_installer_asset(data) if newer else None
         if newer:
-            self.update_status.setText(f"发现新版本 {tag or name}")
-            self.update_status.set_color(QtGui.QColor("#ff9f0a"))
+            self._set_update_status_color(f"发现更新：{tag} 已可用", "#ff9f0a")
+            self.update_now_btn.set_text("立即更新")
         else:
-            self.update_status.setText("已是最新版本")
-            self.update_status.set_color(QtGui.QColor("#30d158"))
+            updater.cleanup_non_newer_state()
+            self._set_update_status_color("已是最新版本", "#30d158")
             self._update_state = {}
             self._set_update_actions()
             self._set_update_progress(False)
@@ -3682,24 +3711,35 @@ class SettingsPanel(QtWidgets.QWidget):
         if newer:
             self._apply_update_state_after_check()
 
+    def _refresh_update_page_state(self):
+        """T11: 重新进入更新页/重建设置面板后只同步状态，不因界面刷新自动弹出安装确认。"""
+        if self._update_busy or self._update_downloading:
+            return
+        if getattr(self, "_update_release", None) is not None:
+            self._apply_update_state_after_check()
+
     def _apply_update_state_after_check(self):
-        """检查完成后，按已保存的下载 / 安装状态恢复页面（可再次提示安装）。"""
+        """检查完成后按已保存状态同步页面（不自动弹窗；自动询问只发生在新下载完成时）。"""
         from ..core import updater
         tag = self._update_tag
         if not self._update_asset:
             self._update_state = {}
             self._set_update_actions()
             self._set_update_progress(False)
-            self._set_update_status_color(f"发现新版本 {tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）",
+            self._set_update_status_color(f"发现更新：{tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）",
                                           "#ff9f0a")
-            self._set_update_hint("可在发布页下载安装程序或完整安装包。")
+            self._set_update_hint("仅提供 ZIP 压缩包或未提供安装程序时，请在发布页手动下载。")
             return
-        state = updater.reconcile_state()
+        state = updater.evaluate_state_for_release(self._update_release or {})
         if state and str(state.get("tag") or "") == tag:
             status = str(state.get("status") or "")
-            if status == "downloaded":
+            if status == "invalid_package":
                 self._update_state = state
-                self._show_downloaded_state(state, prompt=not self._update_prompt_shown)
+                self._show_invalid_package_state(state)
+                return
+            if status in ("downloaded", "deferred"):
+                self._update_state = state
+                self._show_downloaded_state(state, prompt=False)
                 return
             if status == "installing":
                 self._update_state = state
@@ -3720,7 +3760,8 @@ class SettingsPanel(QtWidgets.QWidget):
         self._update_force_next = False
         self._set_update_progress(False)
         self._set_update_actions(now=True)
-        self._set_update_hint("点击「立即更新」将在后台下载最新版安装程序（约 34 MB），下载完成后询问是否立即安装。")
+        self._set_update_status_color(f"发现更新：{tag} 已可用", "#ff9f0a")
+        self._set_update_hint("点击「立即更新」将在后台下载最新版安装程序（约 34 MB），下载完成后会询问是否立即安装一次。")
 
     def _set_update_status_color(self, text: str, color: str | None = None):
         self.update_status.setText(text)
@@ -3758,19 +3799,74 @@ class SettingsPanel(QtWidgets.QWidget):
         from ..core import updater
         self._update_state = state
         self._update_force_next = False
+        tag = str(state.get("tag") or self._update_tag or "")
         size = int(state.get("size") or 0)
-        if str(state.get("status") or "") != "install_failed":
-            self._set_update_status_color(f"新版本 {state.get('tag')} 更新包已下载完成", "#30d158")
+        deferred = self._update_is_deferred(state)
         self.update_install_btn.set_text("立即安装")
         self.update_retry_btn.set_text("重试下载")
         self._set_update_progress(
             True, 1.0,
             f"下载完成 · {state.get('installer_name')} · {updater.fmt_size(size)} · 完整性校验通过")
-        self._set_update_actions(install=True, later=True)
-        self._set_update_hint("安装包已保存到 data/updates。点击「立即安装」将退出灵动小鲸并启动安装程序覆盖旧版本"
-                              "（保留 config.json 与 data/）；选择「稍后安装」会保留安装包，下次进入本页可再次安装。")
-        if prompt and not self._update_prompt_shown:
-            self._show_install_dialog(state)
+        if deferred:
+            self._set_update_status_color(f"{tag} 已下载，可随时安装。", "#30d158")
+            self._set_update_actions(install=True, later=False)
+            self._set_update_hint("安装包已保留在 data/updates，可随时点击「立即安装」；退出或重启软件不会删除，也不会重复弹出安装提示。")
+        else:
+            self._set_update_status_color(f"{tag} 已下载，是否立即安装？", "#30d158")
+            self._set_update_actions(install=True, later=True)
+            self._set_update_hint("安装包已保存到 data/updates。点击「立即安装」将退出灵动小鲸并启动安装程序覆盖旧版本（保留 config.json 与 data/）；"
+                                  "选择「稍后安装」只保留安装包，之后可在本页点击「立即安装」。")
+        if prompt and not deferred:
+            self._maybe_auto_prompt(state)
+
+    def _maybe_auto_prompt(self, state: dict):
+        """T11: 新安装包首次下载成功且校验通过后最多自动询问一次；已询问/已延后不再弹。"""
+        from ..core import updater
+        if not state or str(state.get("status") or "") != "downloaded":
+            return
+        if self._update_is_deferred(state):
+            return
+        key = updater.prompt_key(state)
+        if state.get("auto_prompted") or key in self._update_prompted_keys:
+            return
+        if self._update_dialog_alive():
+            return  # 单实例：已有安装确认弹窗等待用户处理
+        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
+        if not ok:
+            self._mark_invalid_and_show(state, reason)
+            return
+        self._update_state = st
+        okp, perr, stp = updater.mark_auto_prompted(st)
+        self._update_state = stp
+        self._update_prompted_keys.add(key)
+        if not okp:
+            cause = perr or updater.LAST_STATE_ERROR or "未知原因"
+            self._notify_update_state_error(cause)
+            self._set_update_hint("更新状态保存失败（" + cause + "）；本次会话不会重复弹出安装提示，重启后可能再次询问。\n"
+                                  "安装包已保存在 data/updates，可点击「立即安装」或「稍后安装」。")
+        self._show_install_dialog(stp)
+
+    def _show_invalid_package_state(self, state: dict, reason: str = ""):
+        self._update_state = dict(state or {})
+        self._update_force_next = True
+        self._set_update_status_color("安装包已失效，请重新下载。", "#ff6b6b")
+        self._set_update_progress(False)
+        self.update_retry_btn.set_text("重新下载")
+        self._set_update_actions(retry=True)
+        detail = str((state or {}).get("error") or reason or "").strip()
+        hint = ("安装包不存在、大小/内容变化、可信摘要缺失或不一致；已禁止执行安装。"
+                "请点击「重新下载」重新获取，或点「打开发布页」手动下载。")
+        if detail:
+            hint = f"原因：{detail}。\n" + hint
+        self._set_update_hint(hint)
+
+    def _mark_invalid_and_show(self, state: dict, reason: str):
+        from ..core import updater
+        ok, err, st = updater.invalidate_package(reason, state, remove_file=True)
+        if not ok:
+            self._notify_update_state_error(err or updater.LAST_STATE_ERROR)
+        self._update_state = st
+        self._show_invalid_package_state(st, reason)
 
     def _show_install_failed_state(self, state: dict):
         self._update_state = state
@@ -3802,12 +3898,13 @@ class SettingsPanel(QtWidgets.QWidget):
             return
         asset = self._update_asset or updater.pick_installer_asset(data)
         if not asset:
-            self._set_update_status_color(f"发现新版本 {tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）", "#ff9f0a")
+            self._set_update_status_color(f"发现更新：{tag}（该版本未提供自动安装程序，请点「打开发布页」手动下载）", "#ff9f0a")
             return
         self._update_asset = asset
         if force is None:
             force = bool(self._update_force_next)
         self._update_force_next = False
+        self._update_launching = False
         self._update_downloading = True
         cancel = threading.Event()
         self._update_cancel = cancel
@@ -3861,9 +3958,16 @@ class SettingsPanel(QtWidgets.QWidget):
         self.update_cancel_btn.set_text("正在取消…")
 
     def _on_download_done(self, state: dict):
-        self._update_state = state or {}
+        state = state or {}
+        self._update_state = state
         self._update_force_next = False
-        self._show_downloaded_state(self._update_state, prompt=not self._update_prompt_shown)
+        if str(state.get("status") or "") == "invalid_package":
+            self._show_invalid_package_state(state)
+            return
+        if str(state.get("status") or "") == "failed":
+            self._show_retry_state(state)
+            return
+        self._show_downloaded_state(state, prompt=True)
 
     def _on_download_error(self, err):
         from ..core import updater
@@ -3884,69 +3988,118 @@ class SettingsPanel(QtWidgets.QWidget):
     def _clear_update_dialog(self, dlg):
         if self._update_dialog is dlg:
             self._update_dialog = None
+            self._update_dialog_key = ""
 
     def _show_install_dialog(self, state: dict):
         from ..core import updater
         from .confirm import ConfirmDialog
+        key = updater.prompt_key(state)
         prev = self._update_dialog
         if prev is not None:
+            alive = False
             try:
-                prev.close()
+                alive = bool(prev.isVisible())
             except RuntimeError:
-                pass
-        self._update_prompt_shown = True
+                alive = False
+            if alive and self._update_dialog_key == key:
+                try:
+                    prev.raise_()
+                    prev.activateWindow()
+                except RuntimeError:
+                    pass
+                return prev
+            if alive:
+                try:
+                    for sig in (prev.confirmed, prev.cancelled, prev.closed):
+                        try:
+                            sig.disconnect()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    prev._done = True
+                    prev.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._update_dialog = None
+            self._update_dialog_key = ""
         size = int(state.get("size") or 0)
         tag = str(state.get("tag") or self._update_tag or "")
-        text = (f"最新版本 {tag} 已下载完成，是否现在安装？\n\n"
+        text = (f"新版本 {tag} 已下载完成，是否现在安装？\n\n"
                 f"安装包：{state.get('installer_name') or ''}\n"
                 f"大小：{updater.fmt_size(size)} · 完整性校验通过\n\n"
                 "点击「立即安装」后灵动小鲸会退出并启动安装程序覆盖旧版本，配置与用户数据会保留。\n"
-                "选择「稍后安装」将保留已下载的安装包，下次进入本页可再次安装。")
+                "选择「稍后安装」将保留已下载的安装包，可随时在更新页点击「立即安装」，不会重复弹出安装提示。")
         dlg = ConfirmDialog(self, "安装更新", text, confirm_text="立即安装", cancel_text="稍后安装")
-        dlg.confirmed.connect(lambda st=state: self._install_update(st))
+        dlg.confirmed.connect(lambda st=dict(state): self._install_update(st))
         dlg.cancelled.connect(self._on_install_later)
         dlg.closed.connect(lambda d=dlg: self._clear_update_dialog(d))
         self._update_dialog = dlg
+        self._update_dialog_key = key
         dlg.show_centered()
+        return dlg
 
     def _install_clicked(self):
+        from ..core import updater
+        if self._update_launching:
+            return
         state = self._update_state or {}
-        if state:
-            self._show_install_dialog(state)
+        if not state:
+            state = updater.load_state()
+        if not state:
+            return
+        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
+        if not ok:
+            self._mark_invalid_and_show(state, reason)
+            return
+        self._update_state = st
+        self._show_install_dialog(st)
 
     def _on_install_later(self):
+        from ..core import updater
         state = self._update_state or {}
-        tag = str(state.get("tag") or self._update_tag or "")
-        if state and str(state.get("status") or "") == "downloaded":
-            self._set_update_status_color(f"已下载 {tag} 安装包（已选择稍后安装）", "#ff9f0a")
-            self._set_update_hint("安装包已保留在 data/updates，可随时点击「立即安装」；退出或重启软件不会删除。")
-            self._set_update_actions(install=True, later=True)
+        if not state or str(state.get("status") or "") not in ("downloaded", "deferred", "install_failed"):
+            return
+        ok, perr, st = updater.mark_deferred(state)
+        self._update_state = st
+        key = updater.prompt_key(st)
+        self._update_prompted_keys.add(key)
+        self._update_deferred_keys.add(key)
+        self._show_downloaded_state(st, prompt=False)
+        if not ok:
+            cause = perr or updater.LAST_STATE_ERROR or "未知原因"
+            self._notify_update_state_error(cause)
+            self._set_update_hint("已选择稍后安装，但更新状态保存失败（" + cause + "），重启后可能再次提示安装。\n"
+                                  "安装包已保留在 data/updates，可随时点击「立即安装」。")
 
     def _install_update(self, state: dict):
         from ..core import updater
-        path = str(state.get("file_path") or "")
-        size = int(state.get("size") or 0)
-        sha = str(state.get("sha256") or "")
-        ok, reason = updater.verify_file(path, size, sha)
-        if not ok:
-            self._set_update_status_color(f"安装包校验失败：{reason}", "#ff6b6b")
-            self._set_update_progress(False)
-            self._set_update_hint("已下载的安装包可能已损坏，请点击「重新下载」获取新的安装包。")
-            self.update_retry_btn.set_text("重新下载")
-            self._update_force_next = True
-            self._set_update_actions(retry=True)
+        if self._update_launching:
             return
+        state = dict(state or self._update_state or {})
+        ok, reason, st = updater.validate_downloaded_state(state, asset=self._update_asset)
+        if not ok:
+            self._mark_invalid_and_show(state, reason)
+            return
+        state = st
+        self._update_state = state
+        self._update_launching = True
         res = self.cb.get("install_update", lambda p, t="": (False, "当前环境不支持自动安装"))(
-            path, str(state.get("tag") or ""))
+            str(state.get("file_path") or ""), str(state.get("tag") or ""))
         if isinstance(res, (tuple, list)) and len(res) == 2:
             ok2, msg2 = bool(res[0]), str(res[1])
         else:
             ok2, msg2 = bool(res), "无法启动安装程序"
         if not ok2:
-            self._set_update_status_color(f"安装失败：{msg2}", "#ff6b6b")
-            self._set_update_hint("可点击「重试安装」重试，或点「打开发布页」手动下载安装程序。")
-            self.update_install_btn.set_text("重试安装")
-            self._set_update_actions(install=True, later=True)
+            self._update_launching = False
+            st2 = updater.load_state() or {}
+            if str(st2.get("status") or "") == "invalid_package":
+                self._show_invalid_package_state(st2, str(st2.get("error") or msg2))
+                return
+            if str(st2.get("status") or "") != "install_failed":
+                _okf, _errf, st2 = updater.mark_install_failed(msg2, st2 or state)
+            self._update_state = st2
+            self._show_install_failed_state(st2)
+            self._set_update_hint("安装失败：" + msg2 + "。安装包仍保留在 data/updates，可点击「重试安装」重试，"
+                                  "或点「打开发布页」手动下载安装程序。")
             return
         self._set_update_status_color("正在退出并启动安装程序，请稍候…", "#ff9f0a")
         self._set_update_progress(True, 1.0, "正在启动安装程序…")
@@ -4332,12 +4485,11 @@ class SettingsPanel(QtWidgets.QWidget):
         self._slide_to(idx, dir_)
         QtCore.QTimer.singleShot(0, lambda t=target, a=anchor: self._restore_scroll_or_anchor(t, a))
         if target == "system:update":
-            # UPDATE_INSTALL: 每次进入更新页都重新核对已下载的安装包，可再次提示安装
-            self._update_prompt_shown = False
+            # T11: 每次进入更新页只同步状态；不因界面进入/刷新自动重复弹出安装确认
             if not getattr(self, "_update_checked", False):
                 QtCore.QTimer.singleShot(120, lambda: self._check_update(True))
             elif getattr(self, "_update_release", None) is not None and not self._update_downloading:
-                QtCore.QTimer.singleShot(120, self._apply_update_state_after_check)
+                QtCore.QTimer.singleShot(120, self._refresh_update_page_state)
         return True
 
     def _open_category(self, cid: str):
