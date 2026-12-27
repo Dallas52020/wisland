@@ -692,14 +692,29 @@ class HomePage(Page):
             p = getattr(self, "ask_panel", None)
             if p is not None and p.isVisible():
                 p.hide()
+        # T04_HOME_FIT: 显隐变化后立刻重算主页高度并通知灵动岛收缩/恢复，避免等待防抖定时器造成黑色空白
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()
+            lay.activate()
+        self.sync_height()
         self.schedule_fit()
         self._snap_grid()
-        QtCore.QTimer.singleShot(0, self._snap_grid)     # 显隐切换后布局稳定再吸附一次，确保输入框贴网格
+        QtCore.QTimer.singleShot(0, self._snap_grid)
+        QtCore.QTimer.singleShot(0, self.sync_height)    # 显隐切换后布局稳定再复测一次
+
+    def _home_empty(self) -> bool:
+        return not any(self._home_opt(k) for k in self.HOME_SECTIONS)
+
+    def preferred_height(self) -> int:
+        # T04_HOME_FIT: 五项全关时无论主页当前是否可见，都按空内容最小高度参与展开尺寸计算
+        if self._home_empty():
+            return int(self.fit_min)
+        return self.height
 
     def content_height(self) -> int:
-        # HOME_CUSTOM: 所有区块都关闭时收成最小高度（页面可见时才按可见性判断）
-        if self.isVisible() and not (self.top_row.isVisible() or self.strip.isVisible()
-                                     or self.ask_wrap.isVisible()):
+        # T04_HOME_FIT: 五项全关时收成最小高度（按配置判断，不依赖页面当前可见性）
+        if self._home_empty():
             return int(self.fit_min)
         return super().content_height()
 
