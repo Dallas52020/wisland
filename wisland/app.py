@@ -84,16 +84,68 @@ def _G():
     return G
 
 
-def _registered_autostart() -> str:
+AUTOSTART_ENABLED = "enabled"
+AUTOSTART_DISABLED = "disabled"
+AUTOSTART_UNKNOWN = "unknown"
+
+
+def _read_autostart_reg() -> tuple[str | None, str]:
+    """T08R3: 读取 HKCU 下 Run 键的 wisland 值。
+
+    返回 (值或 None 表示不存在, 错误信息)；读取失败时错误信息非空（不等价于“已关闭”）。
+    """
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            return winreg.QueryValueEx(k, "wisland")[0]
-    except OSError:
-        return ""
+            try:
+                val, _typ = winreg.QueryValueEx(k, "wisland")
+            except FileNotFoundError:
+                return None, ""
+            return str(val), ""
+    except FileNotFoundError:
+        return None, ""
+    except PermissionError:
+        return None, "权限不足，无法读取开机自启注册表"
+    except OSError as exc:
+        detail = _safe_error_text(str(exc), 24) if str(exc) else ""
+        return None, "无法读取开机自启注册表" + (f"（{detail}）" if detail else "")
+    except Exception as exc:  # noqa: BLE001
+        return None, f"无法读取开机自启注册表（{_safe_error_text(str(exc), 24)}）"
 
 
-def autostart_enabled() -> bool:
-    return _registered_autostart().casefold() == _autostart_cmd().casefold()
+def _registered_autostart() -> str:
+    """兼容入口：尽力读取原始值；读取失败返回空串（状态判断请使用 autostart_state）。"""
+    raw, err = _read_autostart_reg()
+    return "" if err else (raw or "")
+
+
+def autostart_state() -> tuple[str, str]:
+    """T08R3: 真实开机自启状态三态：(enabled | disabled | unknown, 原因)。
+
+    - enabled：注册表值存在且等于当前自启命令；
+    - disabled：注册表值不存在或为其它命令（可确认未由本程序开启）；
+    - unknown：读取注册表异常（权限/IO/其它），不得当作已关闭。
+    """
+    raw, err = _read_autostart_reg()
+    if err:
+        return AUTOSTART_UNKNOWN, err
+    if raw is not None and raw.casefold() == _autostart_cmd().casefold():
+        return AUTOSTART_ENABLED, ""
+    return AUTOSTART_DISABLED, ""
+
+
+def autostart_enabled() -> bool | None:
+    """三态结果：True=已开启，False=已关闭（可确认），None=读取失败无法确认。"""
+    st, _err = autostart_state()
+    if st == AUTOSTART_ENABLED:
+        return True
+    if st == AUTOSTART_DISABLED:
+        return False
+    return None
+
+
+def autostart_is_on() -> bool:
+    """界面显示/读取用：仅确认已开启时返回 True（读取失败不显示为已开启，也不视为已关闭成功）。"""
+    return autostart_state()[0] == AUTOSTART_ENABLED
 
 
 def _autostart_cmd() -> str:
@@ -107,7 +159,10 @@ def _autostart_cmd() -> str:
 def fix_autostart():
     """旧版本直接用 .venv/Scripts/pythonw.exe 自启：在 uv 创建的环境里会弹出终端窗口，
     关掉窗口灵动岛也会退出。检测到旧的命令就改成通过 wisland.vbs 启动。"""
-    cur = _registered_autostart().casefold()
+    raw, err = _read_autostart_reg()
+    if err:
+        return
+    cur = (raw or "").casefold()
     old_python = str(ROOT / ".venv" / "Scripts" / "pythonw.exe").casefold()
     if old_python in cur and str(ROOT / "run.pyw").casefold() in cur:
         apply_autostart(True)
@@ -126,26 +181,29 @@ def _write_autostart_reg(on: bool):
 
 
 def set_autostart(on: bool):
-    """写入开机自启注册表；目标与真实状态一致时不写，失败抛出 OSError（不静默忽略）。"""
+    """写入开机自启注册表；读取失败抛 OSError（不得当作已关闭），目标与真实状态一致时不写。"""
     on = bool(on)
-    if autostart_enabled() == on:
+    st, err = autostart_state()
+    if st == AUTOSTART_UNKNOWN:
+        raise OSError(err or "无法读取开机自启注册表")
+    if (st == AUTOSTART_ENABLED) == on:
         return
     _write_autostart_reg(on)
 
 
 def apply_autostart(on: bool) -> tuple[bool, str]:
-    """T08R2_AUTOSTART: 设置开机自启并回读真实注册表状态校验。
+    """T08R2/R3: 设置开机自启并回读真实注册表状态校验（三态读取失败绝不等价于已关闭）。
 
-    - 目标与当前真实状态一致时直接成功，不写注册表（未改变选项不产生无必要写入）；
-    - 写入异常不向上抛出，返回 (False, 简短原因)，并重新读取真实状态供界面同步；
-    - 写入后回读与目标不一致也视为失败，不误报成功。
+    - 写入前读取失败（unknown）：不写注册表、不判定成功，返回明确原因（即使目标为关闭）；
+    - 目标与当前确认状态一致：直接成功、不写注册表；
+    - 写入异常：返回失败原因，不误报成功；
+    - 写入后回读失败/不一致：判定失败，不误报成功。
     """
     on = bool(on)
-    try:
-        cur = autostart_enabled()
-    except Exception:  # noqa: BLE001
-        cur = False
-    if cur == on:
+    st, st_err = autostart_state()
+    if st == AUTOSTART_UNKNOWN:
+        return False, (st_err or "无法读取开机自启注册表") + "（未确认当前状态，未修改开机自启）"
+    if (st == AUTOSTART_ENABLED) == on:
         return True, ""
     err = ""
     try:
@@ -157,11 +215,11 @@ def apply_autostart(on: bool) -> tuple[bool, str]:
         err = "无法修改开机自启设置" + (f"（{detail}）" if detail else "")
     except Exception as exc:  # noqa: BLE001
         err = f"无法修改开机自启设置（{_safe_error_text(str(exc), 24)}）"
-    try:
-        actual = autostart_enabled()
-    except Exception:  # noqa: BLE001
-        actual = False
-    if actual == on:
+    st2, read_err = autostart_state()
+    if st2 == AUTOSTART_UNKNOWN:
+        extra = f"；{err}" if err else ""
+        return False, "无法确认开机自启状态：" + (read_err or "回读注册表失败") + extra
+    if (st2 == AUTOSTART_ENABLED) == on:
         return True, ""
     if not err:
         err = "开机自启设置未生效（注册表状态与目标不一致）"
@@ -921,8 +979,8 @@ def main():
         a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
         a.triggered.connect(lambda: island.set_capture_visible(not island.capture_visible()))
-        a = menu.addAction(("✓  " if autostart_enabled() else "    ") + "开机自启")
-        a.triggered.connect(lambda: _set_autostart_action(not autostart_enabled()))
+        a = menu.addAction(("✓  " if autostart_is_on() else "    ") + "开机自启")
+        a.triggered.connect(lambda: _set_autostart_action(not autostart_is_on()))
         menu.addAction("打开数据目录").triggered.connect(lambda: os.startfile(str(DATA_DIR)))  # noqa: S606
         menu.addSeparator()
         menu.addAction("退出 灵动小鲸").triggered.connect(app.quit)
@@ -1205,12 +1263,9 @@ def main():
             cfg.set("settings.win_pos", list(v) if v is not None else None)
 
     def _set_autostart_action(on: bool) -> bool:
-        """T08R2_AUTOSTART: 行为设置/托盘修改开机自启：失败时提示并把开关同步回真实注册表状态。"""
+        """T08R2/R3: 行为设置/托盘修改开机自启：失败时提示并把开关同步回真实注册表状态（未知不显示为开启）。"""
         ok, msg = apply_autostart(bool(on))
-        try:
-            actual = bool(autostart_enabled())
-        except Exception:  # noqa: BLE001
-            actual = False
+        actual = bool(autostart_is_on())
         try:
             sp = settings_panel
             t = getattr(sp, "t_auto", None)
@@ -1253,7 +1308,7 @@ def main():
         "passthrough": lambda on: island.set_passthrough(on),
         "get_capture": lambda: island.capture_visible(),
         "capture": lambda on: island.set_capture_visible(on),
-        "get_autostart": autostart_enabled,
+        "get_autostart": autostart_is_on,
         "get_center": lambda: bool(cfg.get("island.center_locked", False)),
         "center": lambda on: island.set_center_locked(on),
         "get_remember_pos": lambda: bool(cfg.get("settings.remember_pos", False)),
@@ -1562,10 +1617,7 @@ def main():
             ok_auto, auto_msg = apply_autostart(bool(values["autostart"]))
             if not ok_auto:
                 auto_err = auto_msg or "无法修改开机自启设置"
-        try:
-            actual_auto = bool(autostart_enabled())
-        except Exception:  # noqa: BLE001
-            actual_auto = False
+        actual_auto = bool(autostart_is_on())
         try:
             sp = settings_panel
             cur = str(cfg.get("island.theme", "auto") or "auto")
@@ -1622,10 +1674,10 @@ def main():
         from .ui.onboarding import OnboardingWizard
         try:
             if manual:
-                w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled,
+                w = OnboardingWizard(cfg, apply_onboarding, autostart_is_on,
                                      manual=True, cancel_cb=_manual_onboarding_cancel)
             else:
-                w = OnboardingWizard(cfg, apply_onboarding, autostart_enabled)
+                w = OnboardingWizard(cfg, apply_onboarding, autostart_is_on)
         except Exception as exc:  # noqa: BLE001
             # ONBOARDING_ERROR_GUARD: 初始化失败时记录日志并保持主界面可用，不阻塞事件循环
             traceback.print_exc()
