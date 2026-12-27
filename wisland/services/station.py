@@ -32,6 +32,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui
 
+from ..core import bg as _bg
 from ..core.config import DATA_DIR, cfg
 
 STATION_DIR = DATA_DIR / "staging"
@@ -285,11 +286,19 @@ class StationService(QtCore.QObject):
 
     # ---------------- persistence ----------------
     def _load(self):
-        try:
-            data = json.loads(self.store.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            self._items = []
-            return
+        store_exists = self.store.is_file()
+        if store_exists:
+            try:
+                data = json.loads(self.store.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    self._items = []
+                    return
+            except Exception:  # noqa: BLE001
+                # 索引文件损坏时保持原有保守行为：不删除/接管中转站目录中的任何内容。
+                self._items = []
+                return
+        else:
+            data = {"items": []}
         items = []
         for d in data.get("items", []) if isinstance(data, dict) else []:
             try:
@@ -316,6 +325,79 @@ class StationService(QtCore.QObject):
             except Exception:  # noqa: BLE001
                 continue
         self._items = items
+        self._recover_staging()
+
+    def _recover_staging(self):
+        """RC01-R2: 重启恢复中断操作留下的内部临时文件/完整副本。
+
+        - 仅清理严格匹配内部临时命名（.tmp_* / .tmpdir_* / *.tmp.png）的直接子项，不触碰其他文件；
+        - 将中断在“原子改名后、索引写入前”的完整副本（<12位id>_<name>）收编回索引，
+          实现异常终止后索引与磁盘一致、源文件不丢；不删除任何用户文件。
+        """
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            entries = sorted(self.dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        changed = False
+        indexed_files = {str(i.get("file") or "") for i in self._items if i.get("file")}
+        existing_ids = {str(i.get("id") or "") for i in self._items}
+        for p in entries:
+            name = p.name
+            if name in indexed_files:
+                continue
+            if _is_link_or_junction(str(p)):
+                continue
+            if name.startswith(".tmpdir_") and p.is_dir():
+                try:
+                    st = os.lstat(str(p))
+                    ok, _msg = self._safe_delete_tree(p, st)
+                    if ok:
+                        changed = True
+                except OSError:
+                    pass
+                continue
+            if p.is_file() and (name.startswith((".tmp_", ".tmpimg_")) or name.endswith(".tmp.png")):
+                try:
+                    p.unlink()
+                    changed = True
+                except OSError:
+                    pass
+                continue
+            m = re.match(r"^([0-9a-f]{12})_(.+)$", name)
+            if not m:
+                continue
+            iid, disp = m.group(1), m.group(2)
+            if iid in existing_ids:
+                continue
+            try:
+                st = os.lstat(str(p))
+                if statmod.S_ISDIR(st.st_mode):
+                    kind = "folder"
+                    try:
+                        _dirs, _files, total = self._scan_folder(p)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    size = int(total)
+                elif statmod.S_ISREG(st.st_mode):
+                    kind = "image" if p.suffix.lower() in IMAGE_EXTS else "file"
+                    size = int(st.st_size)
+                else:
+                    continue
+            except OSError:
+                continue
+            self._items.append({
+                "id": iid, "kind": kind, "name": disp, "text": "", "file": name,
+                "size": size, "added_at": float(st.st_mtime),
+            })
+            existing_ids.add(iid)
+            indexed_files.add(name)
+            changed = True
+        if changed:
+            try:
+                self._save_locked()
+            except OSError:
+                pass
 
     def _save_locked(self):
         self.store.parent.mkdir(parents=True, exist_ok=True)
@@ -549,11 +631,17 @@ class StationService(QtCore.QObject):
         return h.hexdigest()
 
     def _copy_file_to_tmp(self, src: str, tmp_path: str) -> tuple[int, str]:
-        """分块复制到本次操作临时文件并 flush/fsync；返回源大小与源 SHA-256。"""
+        """分块复制到本次操作临时文件并 flush/fsync；返回源大小与源 SHA-256。
+
+        RC01-R2: 应用退出安全取消在块间检查；触发后由上层 finally 清理临时文件并保留源文件。"""
         h = hashlib.sha256()
         copied = 0
+        if _bg.data_cancel_requested():
+            raise _bg.DataTaskCancelled("程序正在退出，已安全取消复制并保留原文件")
         with open(src, "rb") as fr, open(tmp_path, "wb") as fw:
             while True:
+                if _bg.data_cancel_requested():
+                    raise _bg.DataTaskCancelled("程序正在退出，已安全取消复制并保留原文件")
                 chunk = fr.read(CHUNK)
                 if not chunk:
                     break
@@ -606,6 +694,8 @@ class StationService(QtCore.QObject):
                 shutil.copystat(str(src), str(tmp))
             except OSError:
                 pass
+            if _bg.data_cancel_requested():
+                raise _bg.DataTaskCancelled("程序正在退出，已安全取消复制并保留原文件")
             if dest.exists():
                 raise FileExistsError("目标文件已存在")
             os.rename(str(tmp), str(dest))
@@ -640,6 +730,8 @@ class StationService(QtCore.QObject):
             for rel in dirs:
                 (tmp / rel).mkdir(parents=True, exist_ok=True)
             for rel, fsize in files:
+                if _bg.data_cancel_requested():
+                    raise _bg.DataTaskCancelled("程序正在退出，已安全取消复制并保留原文件")
                 srcf = src / rel
                 dstf = tmp / rel
                 dstf.parent.mkdir(parents=True, exist_ok=True)
@@ -673,6 +765,8 @@ class StationService(QtCore.QObject):
                 shutil.copystat(str(src), str(tmp))
             except OSError:
                 pass
+            if _bg.data_cancel_requested():
+                raise _bg.DataTaskCancelled("程序正在退出，已安全取消复制并保留原文件")
             if dest.exists():
                 raise FileExistsError("目标文件夹已存在")
             os.rename(str(tmp), str(dest))
@@ -1095,6 +1189,8 @@ class StationService(QtCore.QObject):
         if img is None or img.isNull():
             raise ValueError("图片为空")
         with self._op_lock:
+            if _bg.data_cancel_requested():
+                raise _bg.DataTaskCancelled("程序正在退出，已安全取消图片暂存")
             if not self._has_space(max(1, img.sizeInBytes())):
                 raise ValueError(f"磁盘剩余空间不足（需保留 {min_free_gb():g}GB）")
             self.dir.mkdir(parents=True, exist_ok=True)
@@ -1196,6 +1292,8 @@ class StationService(QtCore.QObject):
                     skipped.append(msg)
                     results.append({"source": raw, "status": "skipped", "message": msg})
                     continue
+                if not abort_msg and _bg.data_cancel_requested():
+                    abort_msg = "程序正在退出，已安全取消后续项目"
                 if abort_msg:
                     skipped_n += 1
                     msg = f"{base}：{abort_msg}"

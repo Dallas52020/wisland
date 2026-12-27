@@ -14,6 +14,7 @@ import urllib.request
 
 from PySide6 import QtCore
 
+from ..core.bg import run_bg
 from ..core.config import DATA_DIR
 
 API_URL = "https://api.deepseek.com/chat/completions"
@@ -60,21 +61,6 @@ def _post(messages: list) -> str:
     return (data["choices"][0]["message"]["content"] or "").strip()
 
 
-class _Worker(QtCore.QThread):
-    reply = QtCore.Signal(str)
-    failed = QtCore.Signal(str)
-
-    def __init__(self, messages, parent=None):
-        super().__init__(parent)
-        self._messages = messages
-
-    def run(self):
-        try:
-            self.reply.emit(_post(self._messages))
-        except Exception as exc:  # noqa: BLE001
-            self.failed.emit(str(exc))
-
-
 class ChatService(QtCore.QObject):
     reply = QtCore.Signal(str)
     failed = QtCore.Signal(str)
@@ -82,7 +68,7 @@ class ChatService(QtCore.QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._history = self._load_history()
-        self._worker = None
+        self._busy = False
 
     @staticmethod
     def _load_history() -> list:
@@ -111,19 +97,18 @@ class ChatService(QtCore.QObject):
         text = (text or "").strip()
         if not text:
             return False
-        if self._worker is not None and self._worker.isRunning():
+        if self._busy:
             return False
+        self._busy = True
         self._history.append({"role": "user", "content": text})
         msgs = [{"role": "system", "content": SYSTEM_PROMPT}] + self._history[-HISTORY_TURNS:]
-        w = _Worker(msgs, self)
-        w.reply.connect(self._on_reply)
-        w.failed.connect(self._on_fail)
-        w.finished.connect(w.deleteLater)
-        self._worker = w
-        w.start()
+        # RC01-R2: 网络请求使用可取消后台池（daemon），避免退出时 QThread 仍在运行；
+        # 历史配置写入只在主线程 _on_reply/_on_fail 中进行。
+        run_bg(_post, msgs, on_done=self._on_reply, on_error=lambda exc: self._on_fail(str(exc)))
         return True
 
     def _on_reply(self, text: str):
+        self._busy = False
         self._history.append({"role": "assistant", "content": text})
         if len(self._history) > 40:
             del self._history[:-20]
@@ -131,6 +116,7 @@ class ChatService(QtCore.QObject):
         self.reply.emit(text)
 
     def _on_fail(self, msg: str):
+        self._busy = False
         if self._history and self._history[-1]["role"] == "user":
             self._history.pop()
             self._save_history()

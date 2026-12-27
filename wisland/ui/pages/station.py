@@ -11,7 +11,7 @@ import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ...core.bg import run_bg
+from ...core.bg import run_data_bg
 from ...core.config import cfg
 from ..containers import BIG_GAP_CELLS, BIG_PITCH_CELLS, capsule_path, card_path
 from ..theme import G, W, icon_font, theme, ui_font
@@ -851,7 +851,7 @@ class FileStationPage(Page):
         paths = [str(p) for p in (paths or []) if p]
         if not paths:
             return
-        run_bg(self.svc.add_paths, paths, move, on_done=self._on_add_done, on_error=self._on_add_err)
+        run_data_bg(self.svc.add_paths, paths, move, on_done=self._on_add_done, on_error=self._on_add_err)
 
     def _on_add_done(self, res: dict):
         text = format_import_result(res or {})
@@ -907,7 +907,7 @@ class FileStationPage(Page):
             self._notice(f"加入失败：{e}", 3.2)
             self._refresh()
 
-        run_bg(self.svc.add_image, img, name, on_done=_done, on_error=_err)
+        run_data_bg(self.svc.add_image, img, name, on_done=_done, on_error=_err)
         return True
 
     def import_drop_image(self, mime, name=None):
@@ -955,7 +955,7 @@ class FileStationPage(Page):
             if img.isNull():
                 self._notice("剪贴板图片无效")
                 return
-            run_bg(self.svc.add_image, img, None, on_done=lambda it: (self._notice("已收进图片"), self._refresh()),
+            run_data_bg(self.svc.add_image, img, None, on_done=lambda it: (self._notice("已收进图片"), self._refresh()),
                    on_error=lambda e: (self._notice(f"加入失败：{e}", 3.2), self._refresh()))
             return
         if mime.hasText():

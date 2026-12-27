@@ -1923,6 +1923,15 @@ def main():
         QtCore.QTimer.singleShot(650, lambda: show_onboarding(False))
 
     def shutdown():
+        # RC01-R2: 退出开始即停止接收新的后台任务；关键数据池等待安全取消/完成，网络池中止可取消任务。
+        bg.shutdown()
+        # RC01-R2: 退出前安全结束录制线程，完成 WAV/MP4 收尾，避免用户录制文件被中断或残留 ffmpeg 进程。
+        for rec_svc in (ctx.recorder, ctx.audio_recorder):
+            try:
+                if getattr(rec_svc, "running", False):
+                    rec_svc.stop(wait=True)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
         ctx.live.stop(wait=True)
         for s in (ctx.system_media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify, ctx.stocks,
                   ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
@@ -1931,7 +1940,6 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
         harness.stop()
-        bg.shutdown()
         if sys.platform == "win32":
             try:
                 import ctypes

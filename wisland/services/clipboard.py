@@ -16,7 +16,7 @@ from ctypes import wintypes
 
 from PySide6 import QtCore, QtGui
 
-from wisland.core.bg import run_bg, ui
+from wisland.core.bg import run_data_bg, ui
 from wisland.core.config import DATA_DIR, cfg
 
 CLIPS_DIR = DATA_DIR / "clips"
@@ -235,7 +235,7 @@ class ClipboardService(QtCore.QObject):
             elif mime.hasImage():
                 img = self._cb.image()
                 if not img.isNull():
-                    run_bg(_save_image, img, on_done=self._add_image)
+                    run_data_bg(_save_image, img, on_done=self._add_image)
         except Exception:  # noqa: BLE001
             import traceback
             traceback.print_exc()

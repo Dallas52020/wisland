@@ -205,7 +205,6 @@ class LearnService(QtCore.QObject):
                         ok.append(i)
                     else:
                         errors.append(f"{card.word}：{e}")
-            book.mark_exported(ok, 2)
             return ok, errors
 
         def done(result):
@@ -213,6 +212,14 @@ class LearnService(QtCore.QObject):
             if result is None:
                 return
             ok, errors = result
+            if ok:
+                # RC01-R2: 单词本已导出标记属于用户数据写入，改在 Qt 主线程完成，避免退出时被后台线程池强制终止。
+                try:
+                    from . import wordbook
+                    wordbook.get().mark_exported(ok, 2)
+                except Exception:  # noqa: BLE001
+                    import traceback
+                    traceback.print_exc()
             if ok or errors:
                 msg = f"已同步 {len(ok)} 个词到 Anki"
                 if errors:

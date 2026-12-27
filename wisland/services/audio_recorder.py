@@ -112,11 +112,14 @@ class AudioRecordService(QtCore.QObject):
             self._thread.start()
             self.running_changed.emit(True)
 
-    def stop(self):
+    def stop(self, wait: bool = False):
         with self._lock:
             if not self._running:
                 return
             self._stop_evt.set()
+            t = self._thread
+        if wait and t is not None and t is not threading.current_thread():
+            t.join(timeout=10.0)
 
     def _run(self, source: str):
         import numpy as np
