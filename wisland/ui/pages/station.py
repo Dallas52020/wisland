@@ -57,6 +57,7 @@ def format_import_result(res: dict) -> str:
         kept = len(_st("copied_source_kept"))
         partial_list = _st("copied_source_partial")
         changed_list = _st("source_changed")
+        target_list = _st("target_invalid")
         failed_list = _st("failed")
         index_failed = len([r for r in failed_list if r.get("code") == "index_failed"])
         restore_failed = len([r for r in failed_list if r.get("code") == "restore_failed"])
@@ -69,6 +70,7 @@ def format_import_result(res: dict) -> str:
         kept = int(res.get("copied_source_kept") or res.get("copied_only") or 0)
         partial_list = []
         changed_list = []
+        target_list = []
         index_failed = int(res.get("index_failed") or 0)
         restore_failed = int(res.get("restore_failed") or 0)
         failed_total = int(res.get("failed") or len(errors))
@@ -76,7 +78,8 @@ def format_import_result(res: dict) -> str:
         skipped_l = list(res.get("skipped") or [])
     partial = len(partial_list)
     changed = len(changed_list)
-    moved_any = (moved + kept + partial + changed) > 0
+    target_invalid = len(target_list)
+    moved_any = (moved + kept + partial + changed + target_invalid) > 0
     parts: list = []
     if action == "move":
         if moved:
@@ -99,6 +102,9 @@ def format_import_result(res: dict) -> str:
                 parts.append(f"{changed} 项源文件发生变化，已保留原文件")
             else:
                 parts.append(f"{changed} 项源文件发生变化，已保留原文件（其中 {with_copy} 项副本已保留）")
+        if target_invalid:
+            tmsg = str((target_list[0] or {}).get("message") or "")
+            parts.append(f"{target_invalid} 项目标副本校验失败，已保留源文件" + (f"（{tmsg}）" if tmsg else ""))
         if not moved and not parts:
             parts.append("未移动任何项")
         elif not moved:
@@ -112,6 +118,9 @@ def format_import_result(res: dict) -> str:
             parts.append(f"{partial} 项文件夹已复制，源目录部分保留")
         if changed:
             parts.append(f"{changed} 项源文件发生变化，已保留原文件")
+        if target_invalid:
+            tmsg = str((target_list[0] or {}).get("message") or "")
+            parts.append(f"{target_invalid} 项目标副本校验失败，已保留源文件" + (f"（{tmsg}）" if tmsg else ""))
     if copy_failed:
         msg = errors[0] if errors else ""
         parts.append(f"{copy_failed} 项未完成" + (f"：{msg}" if msg else ""))

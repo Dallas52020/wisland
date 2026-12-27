@@ -211,6 +211,46 @@ def _open_locked_source(path) -> tuple[int | None, str]:
     return fd, ""
 
 
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+
+
+def _open_target_guard(path) -> tuple[int | None, str]:
+    """T09 R3: 打开目标副本保护句柄（只读 + 仅共享读；持有期间阻止其他进程写入/重命名/删除目标）。
+
+    返回 (fd, "")；失败返回 (None, "missing" | "busy" | "error:…")。不跟随重解析点。
+    """
+    if os.name != "nt":
+        try:
+            fd = os.open(str(path), os.O_RDONLY)
+        except FileNotFoundError:
+            return None, "missing"
+        except PermissionError:
+            return None, "busy"
+        except OSError as exc:  # noqa: BLE001
+            return None, f"error:{exc}"
+        return fd, ""
+    api = _winapi()
+    h = api["CreateFileW"](str(path), api["GENERIC_READ"], api["FILE_SHARE_READ"], None,
+                           api["OPEN_EXISTING"], FILE_FLAG_OPEN_REPARSE_POINT, None)
+    if h == api["INVALID"] or not h:
+        err = int(api["get_last_error"]())
+        if err in (2, 3):
+            return None, "missing"
+        if err in (5, 32):
+            return None, "busy"
+        return None, f"winerror:{err}"
+    try:
+        import msvcrt
+        fd = msvcrt.open_osfhandle(int(h), os.O_RDONLY)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            api["CloseHandle"](int(h))
+        except Exception:  # noqa: BLE001
+            pass
+        return None, f"error:{exc}"
+    return fd, ""
+
+
 def _mark_delete_fd(fd: int) -> tuple[bool, str]:
     """对已校验的锁定句柄标记删除（关闭 fd 后生效）；不强制删除、不跟随链接。"""
     if os.name != "nt":
@@ -569,8 +609,12 @@ class StationService(QtCore.QObject):
             if dest.exists():
                 raise FileExistsError("目标文件已存在")
             os.rename(str(tmp), str(dest))
+            try:
+                t_ident = _file_identity(os.stat(str(dest), follow_symlinks=False))
+            except OSError:
+                t_ident = None
             return {"rel": src.name, "size": int(size), "sha256": sha,
-                    "identity": ident1, "parent_identity": parent1}
+                    "identity": ident1, "parent_identity": parent1, "target_identity": t_ident}
         finally:
             try:
                 if tmp.exists():
@@ -632,8 +676,15 @@ class StationService(QtCore.QObject):
             if dest.exists():
                 raise FileExistsError("目标文件夹已存在")
             os.rename(str(tmp), str(dest))
+            for e in manifest_files:
+                try:
+                    e["target_identity"] = _file_identity(os.stat(str(dest / e["rel"]), follow_symlinks=False))
+                except OSError:
+                    e["target_identity"] = None
+            target_root_identity = _dir_identity(dest)
             return {"kind": "folder", "files": manifest_files, "dirs": list(dirs),
-                    "dir_ids": dir_ids, "root_identity": dir_ids.get(""), "total": int(total)}
+                    "dir_ids": dir_ids, "root_identity": dir_ids.get(""), "total": int(total),
+                    "target_root_identity": target_root_identity}
         finally:
             try:
                 if tmp.exists():
@@ -679,77 +730,209 @@ class StationService(QtCore.QObject):
 
     # ---------------- T09 R2: verified deletion ----------------
     def _delete_verified_source_file(self, path: Path, entry: dict, parent_dir_path: Path) -> tuple[str, str]:
-        """删除前校验并锁定删除单个源文件。
+        """删除前校验并锁定删除单个源文件（T09 R2/R3）。
 
-        返回 (outcome, message)：outcome ∈ deleted / changed / unverified / failed。
-        仅当句柄身份、大小、mtime、内容 SHA-256 与复制清单完全一致且父目录身份未变时，才通过句柄删除标记删除该对象。
+        先确认目标副本仍存在、身份一致、内容完整、非链接，并持有目标保护句柄（只读+共享读）
+        直到源文件删除完成；再对源文件锁定句柄校验身份/大小/时间/内容/父目录后通过句柄删除。
+        返回 (outcome, message)：deleted / changed / target_invalid / unverified / failed。
         """
         expected_ident = entry.get("identity")
         p_expected = entry.get("parent_identity")
-        if not expected_ident or not p_expected:
-            return "unverified", "无法确认源文件身份"
-        if _is_link_or_junction(str(path)):
-            return "changed", "源文件已被替换为链接或重解析点"
-        p_now = _dir_identity(parent_dir_path)
-        if p_now is None or p_now != p_expected:
-            return "changed", "源文件所在目录已发生变化"
-        fd, why = _open_locked_source(path)
-        if fd is None:
-            if why == "missing":
-                return "changed", "源文件已不存在或被其他程序移动"
-            if why == "busy":
-                return "unverified", "无法锁定源文件（可能被占用或权限不足）"
-            return "unverified", f"无法打开源文件（{why}）"
+        target_fd = None
+        target_error = ""
+        target_raw = entry.get("_target_abs")
         try:
-            try:
-                st = os.fstat(fd)
-            except OSError as exc:
-                return "unverified", f"无法读取源文件信息（{exc}）"
-            ident = _file_identity(st)
-            if ident is None:
-                return "unverified", "无法确认源文件身份"
-            if ident != expected_ident:
-                return "changed", "源文件在移动过程中发生变化或被替换"
-            try:
-                sha = _hash_fd(fd)
-            except OSError as exc:
-                return "unverified", f"无法校验源文件内容（{exc}）"
-            if sha != entry.get("sha256"):
-                return "changed", "源文件内容在移动过程中发生变化"
-            p_now2 = _dir_identity(parent_dir_path)
-            if p_now2 is None or p_now2 != p_expected:
-                return "changed", "源文件所在目录已发生变化"
-            if os.name == "nt":
-                ok, msg = _mark_delete_fd(fd)
-                if not ok:
-                    return "failed", msg or "无法删除源文件"
+            # ---- 目标副本最终有效性校验（持有保护句柄直到源删除完成） ----
+            if target_raw:
+                tp = Path(str(target_raw))
+                if _is_link_or_junction(str(tp)):
+                    target_error = "目标副本为链接或重解析点"
+                else:
+                    tfd, twhy = _open_target_guard(tp)
+                    if tfd is None:
+                        if twhy == "missing":
+                            target_error = "目标副本不存在或已被移动/重命名"
+                        elif twhy == "busy":
+                            target_error = "目标副本被占用或无法访问"
+                        else:
+                            target_error = f"目标副本无法打开（{twhy}）"
+                    else:
+                        target_fd = tfd
+                        try:
+                            tst = os.fstat(tfd)
+                            tident = _file_identity(tst)
+                            texp = entry.get("target_identity")
+                            if not statmod.S_ISREG(tst.st_mode):
+                                target_error = "目标副本类型异常"
+                            elif texp is None or tident is None:
+                                target_error = "无法确认目标副本身份"
+                            elif tident != texp:
+                                target_error = "目标副本被替换或发生变化"
+                            elif _is_link_or_junction(str(tp)):
+                                target_error = "目标副本为链接或重解析点"
+                            elif _hash_fd(tfd) != entry.get("sha256"):
+                                target_error = "目标副本内容不完整或被修改"
+                        except OSError as exc:
+                            target_error = f"目标副本校验失败（{exc}）"
+            if target_error:
+                # 目标无效：保留源文件；同时给出源侧是否也已变化的准确说明
+                src_note = ""
                 try:
-                    os.close(fd)
+                    if not expected_ident or not p_expected:
+                        src_note = "；源文件身份亦无法确认"
+                    elif _is_link_or_junction(str(path)):
+                        src_note = "；源文件亦被替换为链接"
+                    elif _dir_identity(parent_dir_path) != p_expected:
+                        src_note = "；源文件所在目录亦发生变化"
+                    else:
+                        sst = os.stat(str(path), follow_symlinks=False)
+                        sident = _file_identity(sst)
+                        if sident is None or sident != expected_ident:
+                            src_note = "；源文件亦已发生变化"
+                        elif self._sha256_file(str(path)) != entry.get("sha256"):
+                            src_note = "；源文件内容亦已变化"
                 except OSError:
-                    pass
-                fd = None
-                if os.path.exists(str(path)):
-                    return "failed", "源文件未能移除"
-                return "deleted", ""
+                    src_note = "；源文件亦无法访问或已不存在"
+                return "target_invalid", target_error + src_note
+            # ---- 源文件校验与句柄删除 ----
+            if not expected_ident or not p_expected:
+                return "unverified", "无法确认源文件身份"
+            if _is_link_or_junction(str(path)):
+                return "changed", "源文件已被替换为链接或重解析点"
+            p_now = _dir_identity(parent_dir_path)
+            if p_now is None or p_now != p_expected:
+                return "changed", "源文件所在目录已发生变化"
+            fd, why = _open_locked_source(path)
+            if fd is None:
+                if why == "missing":
+                    return "changed", "源文件已不存在或被其他程序移动"
+                if why == "busy":
+                    return "unverified", "无法锁定源文件（可能被占用或权限不足）"
+                return "unverified", f"无法打开源文件（{why}）"
             try:
-                os.unlink(str(path))
-            except FileNotFoundError:
-                return "changed", "源文件已不存在"
-            except OSError as exc:
-                return "failed", f"无法删除源文件（{exc}）"
-            return "deleted", ""
-        finally:
-            if fd is not None:
                 try:
-                    os.close(fd)
+                    st = os.fstat(fd)
+                except OSError as exc:
+                    return "unverified", f"无法读取源文件信息（{exc}）"
+                ident = _file_identity(st)
+                if ident is None:
+                    return "unverified", "无法确认源文件身份"
+                if ident != expected_ident:
+                    return "changed", "源文件在移动过程中发生变化或被替换"
+                try:
+                    sha = _hash_fd(fd)
+                except OSError as exc:
+                    return "unverified", f"无法校验源文件内容（{exc}）"
+                if sha != entry.get("sha256"):
+                    return "changed", "源文件内容在移动过程中发生变化"
+                p_now2 = _dir_identity(parent_dir_path)
+                if p_now2 is None or p_now2 != p_expected:
+                    return "changed", "源文件所在目录已发生变化"
+                if os.name == "nt":
+                    ok, msg = _mark_delete_fd(fd)
+                    if not ok:
+                        return "failed", msg or "无法删除源文件"
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    fd = None
+                    if os.path.exists(str(path)):
+                        return "failed", "源文件未能移除"
+                    return "deleted", ""
+                try:
+                    os.unlink(str(path))
+                except FileNotFoundError:
+                    return "changed", "源文件已不存在"
+                except OSError as exc:
+                    return "failed", f"无法删除源文件（{exc}）"
+                return "deleted", ""
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        finally:
+            if target_fd is not None:
+                try:
+                    os.close(target_fd)
                 except OSError:
                     pass
 
-    def _remove_copied_folder_source(self, src: Path, manifest: dict, item: dict) -> tuple[str, str, dict]:
-        """文件夹跨盘移动清理：仅移除清单内仍一致的文件；目录由深到浅仅在为空时移除；保留新增/修改/未确认内容。"""
+    def _check_target_root(self, dest: Path, expected_identity) -> tuple[bool, str]:
+        """T09 R3: 文件夹跨盘移动删除源前校验目标文件夹仍有效（测试可替换以模拟目录不可访问）。"""
+        if _is_link_or_junction(str(dest)):
+            return False, "目标目录为链接或重解析点"
+        try:
+            st = os.stat(str(dest), follow_symlinks=False)
+        except FileNotFoundError:
+            return False, "目标目录不存在或已被移动/重命名"
+        except PermissionError:
+            return False, "目标目录无法访问（权限不足）"
+        except OSError as exc:
+            return False, f"目标目录无法访问（{exc}）"
+        if not statmod.S_ISDIR(st.st_mode):
+            return False, "目标目录类型异常"
+        now = _dir_identity(dest)
+        if expected_identity is None or now is None or now != expected_identity:
+            return False, "目标目录身份发生变化或被替换"
+        return True, ""
+
+    def _remove_index_item(self, item_id: str) -> tuple[bool, str]:
+        """移除单条失效索引记录（原子保存；失败恢复内存列表并返回原因）。"""
+        with self._lock:
+            old = list(self._items)
+            new = [i for i in self._items if i.get("id") != item_id]
+            if len(new) == len(old):
+                return True, ""
+            self._items = new
+            try:
+                self._save_locked()
+            except Exception as exc:  # noqa: BLE001
+                self._items = old
+                return False, str(exc)
+        return True, ""
+
+    def _reconcile_target_item(self, item: dict, target_path: Path | None, is_dir: bool) -> tuple[bool, str]:
+        """目标副本失效后核对索引与实际文件：目标缺失/类型异常/链接 → 清理失效索引记录；
+        目标仍为对应类型对象（仅内容/身份变化）→ 保留索引记录（与实际文件一致）。返回 (记录是否保留, 说明)。"""
+        if target_path is None:
+            return True, ""
+        try:
+            if _is_link_or_junction(str(target_path)):
+                ok, msg = self._remove_index_item(item["id"])
+                return False, "目标为链接/重解析点，已清理失效索引记录" + ("" if ok else f"（索引保存失败：{msg}）")
+            st = os.lstat(str(target_path))
+        except FileNotFoundError:
+            ok, msg = self._remove_index_item(item["id"])
+            return False, "目标副本已不存在，已清理失效索引记录" + ("" if ok else f"（索引保存失败：{msg}）")
+        except OSError as exc:
+            return True, f"目标副本无法确认（{exc}），索引记录暂保留"
+        if is_dir:
+            if not statmod.S_ISDIR(st.st_mode):
+                ok, msg = self._remove_index_item(item["id"])
+                return False, "目标类型异常，已清理失效索引记录" + ("" if ok else f"（索引保存失败：{msg}）")
+        else:
+            if not statmod.S_ISREG(st.st_mode):
+                ok, msg = self._remove_index_item(item["id"])
+                return False, "目标类型异常，已清理失效索引记录" + ("" if ok else f"（索引保存失败：{msg}）")
+        return True, ""
+
+    def _remove_copied_folder_source(self, src: Path, manifest: dict, item: dict,
+                                     dest_root: Path | None = None) -> tuple[str, str, dict]:
+        """文件夹跨盘移动清理：先校验目标目录/目标副本有效，仅移除清单内仍一致的文件；目录由深到浅仅在为空时移除。"""
         info = {"removed_files": 0, "kept_files": 0, "removed_dirs": 0, "kept_dirs": 0,
-                "source_removed": False, "changed": False, "reasons": []}
+                "source_removed": False, "changed": False, "target_invalid": 0, "reasons": []}
         name = str(item.get("name") or "")
+        if self.get(item.get("id", "")) is None:
+            return "target_invalid", f"中转站索引未确认，已保留源目录：{name}", info
+        if dest_root is not None:
+            ok_t, tmsg = self._check_target_root(Path(dest_root), manifest.get("target_root_identity"))
+            if not ok_t:
+                info["target_invalid"] = max(1, len(manifest.get("files", [])))
+                info["reasons"].append(tmsg)
+                return "target_invalid", f"目标副本校验失败，已保留源目录：{name}（{tmsg}）", info
         root_expected = manifest.get("root_identity")
         if _is_link_or_junction(str(src)):
             info["changed"] = True
@@ -769,9 +952,15 @@ class StationService(QtCore.QObject):
         for entry in manifest.get("files", []):
             rel = str(entry.get("rel") or "")
             fp = src / rel
-            outcome, msg = self._delete_verified_source_file(fp, entry, fp.parent)
+            entry_call = dict(entry)
+            if dest_root is not None:
+                entry_call["_target_abs"] = str(Path(dest_root) / rel)
+            outcome, msg = self._delete_verified_source_file(fp, entry_call, fp.parent)
             if outcome == "deleted":
                 info["removed_files"] += 1
+            elif outcome == "target_invalid":
+                info["target_invalid"] += 1
+                info["reasons"].append(f"{rel}：{msg}")
             elif outcome == "changed":
                 changed = True
                 info["reasons"].append(f"{rel}：{msg}")
@@ -844,10 +1033,16 @@ class StationService(QtCore.QObject):
             info["changed"] = True
             info["reasons"].append("源目录存在新增或未进入复制清单的内容： " + "、".join(new_entries[:3]))
         total_manifest = len(manifest.get("files", []))
-        if info["source_removed"] and info["removed_files"] == total_manifest and not changed and info["kept_files"] == 0:
+        if (info["source_removed"] and info["removed_files"] == total_manifest and not changed
+                and info["kept_files"] == 0 and info["target_invalid"] == 0):
             return "moved", "", info
         reasons_txt = _safe_text("；".join(info["reasons"][:2]), 90) if info["reasons"] else ""
         if info["removed_files"] == 0 and not info["source_removed"]:
+            if info["target_invalid"] > 0:
+                msg = f"目标副本校验失败，已保留源目录：{name}" + (f"（{reasons_txt}）" if reasons_txt else "")
+                if changed:
+                    msg += "；源目录亦发生变化"
+                return "target_invalid", msg, info
             if changed:
                 msg = f"源文件发生变化，已保留原目录与副本：{name}" + (f"（{reasons_txt}）" if reasons_txt else "")
                 return "source_changed", msg, info
@@ -855,7 +1050,7 @@ class StationService(QtCore.QObject):
             msg = f"文件已复制，原目录未能移除：{name}（源目录完整保留，{kept_txt}）" + (f"；{reasons_txt}" if reasons_txt else "")
             return "copied_source_kept", msg, info
         extra = ""
-        if changed and reasons_txt:
+        if reasons_txt:
             extra = f"；{reasons_txt}"
         kept_txt = f"保留 {info['kept_files']} 个文件" + (f"、{info['kept_dirs']} 个目录" if info["kept_dirs"] else "")
         msg = (f"文件夹已复制，源目录部分保留：{name}（已移除 {info['removed_files']} 个文件，{kept_txt}{extra}）")
@@ -945,7 +1140,7 @@ class StationService(QtCore.QObject):
         results: list[dict] = []
         copied = moved = copied_only = failed = skipped_n = 0
         copied_kept = copied_partial = source_changed = 0
-        copy_failed_n = index_failed_n = restore_failed_n = 0
+        copy_failed_n = index_failed_n = restore_failed_n = target_invalid_n = 0
         action = "move" if move else "copy"
         with self._op_lock:
             try:
@@ -1011,13 +1206,17 @@ class StationService(QtCore.QObject):
                 results.append(r)
                 st = r.get("status")
                 code = str(r.get("code") or "")
-                if st in ("copied", "moved", "copied_source_kept", "copied_source_partial", "source_changed"):
+                if st in ("copied", "moved", "copied_source_kept", "copied_source_partial", "source_changed",
+                          "target_invalid"):
                     if r.get("item"):
                         added.append(r["item"])
                     if st == "copied":
                         copied += 1
                     elif st == "moved":
                         moved += 1
+                    elif st == "target_invalid":
+                        target_invalid_n += 1
+                        warnings.append(r.get("message") or f"{base}：目标副本校验失败，已保留源文件")
                     elif st == "copied_source_kept":
                         copied_kept += 1
                         if r.get("item"):
@@ -1052,7 +1251,8 @@ class StationService(QtCore.QObject):
                       "failed": failed, "skipped_count": skipped_n, "action": action, "results": results,
                       "copied_source_kept": copied_kept, "copied_source_partial": copied_partial,
                       "source_changed": source_changed, "copy_failed": copy_failed_n,
-                      "index_failed": index_failed_n, "restore_failed": restore_failed_n}
+                      "index_failed": index_failed_n, "restore_failed": restore_failed_n,
+                      "target_invalid": target_invalid_n}
             self.last_result = result
         if added:
             self._changed()
@@ -1147,15 +1347,33 @@ class StationService(QtCore.QObject):
             return {"source": raw, "status": "copied", "item": item, "message": ""}
         # 跨盘移动：目标已完整校验并写入索引，按复制清单校验后安全删除源
         if is_dir:
-            status, message, info = self._remove_copied_folder_source(p, manifest or {}, item)
+            status, message, info = self._remove_copied_folder_source(p, manifest or {}, item, dest)
             if status == "moved":
                 return {"source": raw, "status": "moved", "item": item, "message": ""}
+            if status == "target_invalid":
+                kept_rec, rec_msg = self._reconcile_target_item(item, dest, True)
+                if rec_msg:
+                    message += f"；{rec_msg}"
+                out = {"source": raw, "status": "target_invalid", "message": message}
+                if kept_rec:
+                    out["item"] = item
+                out.update(info)
+                return out
             out = {"source": raw, "status": status, "item": item, "message": message}
             out.update(info)
             return out
-        outcome, del_msg = self._delete_verified_source_file(p, manifest or {}, p.parent)
+        entry_call = dict(manifest or {})
+        entry_call["_target_abs"] = str(dest)
+        outcome, del_msg = self._delete_verified_source_file(p, entry_call, p.parent)
         if outcome == "deleted":
             return {"source": raw, "status": "moved", "item": item, "message": ""}
+        if outcome == "target_invalid":
+            kept_rec, rec_msg = self._reconcile_target_item(item, dest, False)
+            msg = f"目标副本校验失败，已保留源文件：{name0}（{del_msg}）" + (f"；{rec_msg}" if rec_msg else "")
+            out = {"source": raw, "status": "target_invalid", "message": msg}
+            if kept_rec:
+                out["item"] = item
+            return out
         if outcome == "changed":
             return {"source": raw, "status": "source_changed", "item": item,
                     "message": f"源文件发生变化，已保留原文件与副本：{name0}（{del_msg}）"}
